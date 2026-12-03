@@ -1,0 +1,40 @@
+# المسار — دليل Claude Code
+
+منصة تربط طلاب الجامعات والتدريسيين (الدكاترة) بسواق الخطوط ببغداد. الواجهة عربية RTL، والمستخدم صاحب المشروع (محمد) يحچي باللهجة العراقية، فاكتب له بنفس اللهجة.
+
+## الأوامر
+```bash
+npm install
+npm run seed          # بيانات تجريبية (npm run seed -- --force حتى تمسح وتعيد)
+npm start             # http://localhost:3000
+npm test              # 142 اختبار للباك إند — لازم تبقى كلها ناجحة
+npm run build:demo    # dist/almasar-mvp.html (نسخة التجربة، ملف واحد)
+npm run build:pwa     # dist/pwa (نسخة الويب اللي تنزل على الموبايل)
+python3 test/ui_test.py        # اختبار الواجهة (يحتاج السيرفر شغال على 3000 وبيانات seed جديدة)
+python3 test/ui_demo_test.py   # اختبار نسخة التجربة (node test/serve-demo.js على 4000)
+```
+
+## الهيكل
+- `server/app.js` — كل الـ API والمنطق (Express). `server/db.js` قاعدة SQLite عن طريق sql.js (ملف `data/almasar.sqlite`)، والترحيلات بـ `MIGRATIONS`.
+- `server/geo.js` المسافات وأقصر طريق، `server/otp.js` رمز التحقق (console/greenapi/webhook)، `server/push.js` إشعارات FCM.
+- `server/seed-data.js` البيانات التجريبية (يستخدمها السيرفر ونسخة التجربة).
+- `public/` الواجهة: `app.js` (بدون أطر، راوتر بالـ hash)، `styles.css`.
+- `demo/` يبني نفس كود السيرفر للمتصفح: shims لـ express/fs/crypto/path + `demo.js` (لوحة التجربة 🧪، ساعة التجربة، السواقة التلقائية).
+- `mobile/` تطبيق Capacitor 7 (android + ios). `node mobile/prepare.js demo|live` يجهز المحتوى.
+- `.github/workflows/mobile.yml` يبني APK ونسخة الآيفون للمحاكي وينشر PWA على GitHub Pages.
+
+## قواعد مهمة
+- أي تعديل على `public/app.js` لازم يشتغل بالوضعين: السيرفر العادي، و`DEMO` (نسخة المتصفح). استخدم `go()` و`curHash()` و`store` بدل `location.hash` و`localStorage` مباشرة.
+- كل نص يدخل HTML يمر على `esc()`.
+- العمولة 5% من `COMMISSION_RATE` بـ `server/constants.js`.
+- الأدوار: `student` (وبيه `rider_type`: `student` أو `staff` للدكاترة)، `driver`، `parent`، `admin`. الخط عنده `audience`: `all`/`students`/`staff`.
+- التنبيهات حسب الموقع بـ `checkProximity()` (قريب ≤ 1 كم، وصل ≤ 150 م، الجامعة ≤ 300 م) ويمنع التكرار جدول `trip_alerts`.
+- بالاختبارات الوقت يتثبت بهيدر `x-test-now` (بس لما `NODE_ENV=test`).
+- بعد أي تعديل: `npm test`، وبعدها `npm run build:demo` إذا تغيرت الواجهة.
+
+## الشغل الجاي (مقترح)
+1. ربط Firebase: `google-services.json` للأندرويد + `@capacitor/push-notifications` بالتطبيق + `FCM_SERVICE_ACCOUNT` بالسيرفر.
+2. تتبع موقع السايق بالخلفية (الشاشة مطفية): plugin مثل background-geolocation.
+3. الدفع الإلكتروني (زين كاش / FIB). جدول `payments` جاهز وبيه `method`.
+4. إذا كثر المستخدمين: نقل قاعدة البيانات لـ PostgreSQL (الاستعلامات SQL عادية).
+5. توقيع الآيفون ونشره على TestFlight (يحتاج حساب Apple Developer).

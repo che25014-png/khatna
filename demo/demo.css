@@ -1,0 +1,18 @@
+/* لوحة التجربة + الخريطة المبسطة */
+.demo-map { background: #eeebe3 !important; }
+.bm-label { pointer-events: none; }
+.bm-label span { display: block; text-align: center; font: 700 11px/18px Tajawal, Tahoma, sans-serif; color: #8d877a; white-space: nowrap; text-shadow: 0 0 3px #eeebe3, 0 0 3px #eeebe3; }
+.bm-label.uni span { color: #1e7a4c; }
+#dpFab { position: fixed; z-index: 60; left: 12px; bottom: calc(var(--tab-h) + 14px); background: var(--ink); color: #fff; border: 2px solid var(--brand); border-radius: 22px; font: 700 14px Tajawal, Tahoma, sans-serif; padding: 8px 14px; cursor: pointer; box-shadow: 0 3px 10px rgba(0,0,0,.25); display: flex; gap: 6px; align-items: center; }
+@media (min-width: 541px) { #dpFab { left: calc(50% - 270px + 12px); } }
+#dp, #dpWelcome { position: fixed; inset: 0; z-index: 95; background: rgba(20,20,20,.5); display: flex; align-items: flex-end; justify-content: center; }
+#dp[hidden] { display: none; }
+#dpWelcome { align-items: center; padding: 16px; }
+#dpWelcome .dp-sheet { border-radius: 16px; }
+.dp-sheet { background: var(--bg); width: 100%; max-width: 540px; border-radius: 16px 16px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); max-height: 90vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.dp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.dp-grid.three { grid-template-columns: 1fr 1fr 1fr; }
+.dp-acc { font-family: inherit; text-align: right; background: #fff; border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; color: var(--ink); min-height: 44px; }
+.dp-acc span { font-size: 12px; color: var(--muted); }
+.dp-acc.on { border-color: var(--ink); background: var(--amber-bg); }
+.dp-steps { margin: 8px 0 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 6px; }

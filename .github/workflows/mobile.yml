@@ -1,0 +1,161 @@
+# يبني تطبيق الأندرويد (APK) والآيفون، وينشر نسخة الويب (PWA)، تلقائياً بكل push على main
+name: تطبيقات المسار
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "demo = نسخة العرض بدون إنترنت | live = يفتح السيرفر الحقيقي (حط APP_URL بمتغيرات المستودع)"
+        default: demo
+        type: choice
+        options: [demo, live]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MODE: ${{ inputs.mode || 'demo' }}
+  APP_URL: ${{ vars.APP_URL }}
+  APP_VERSION_CODE: ${{ github.run_number }}
+  APP_VERSION_NAME: 1.0.${{ github.run_number }}
+
+jobs:
+  test:
+    name: اختبارات الباك إند
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  android:
+    name: أندرويد (APK)
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+      - name: بناء محتوى التطبيق
+        run: |
+          npm ci
+          npm run build:demo
+          cd mobile
+          npm ci
+          node prepare.js "$MODE"
+          npx cap sync android
+      - name: بناء APK للتجربة
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/almasar-android.apk"
+      - name: نسخة المتجر الموقّعة (إذا موجودة الأسرار)
+        if: ${{ env.HAS_KEYSTORE == 'true' }}
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          ./gradlew bundleRelease assembleRelease --no-daemon
+          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/almasar-play-store.aab"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/almasar-android-release.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: almasar-android
+          path: almasar-*.a*
+      - name: نشر بصفحة التحميل (Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-latest
+          name: المسار — آخر نسخة
+          prerelease: true
+          make_latest: false
+          body: |
+            نسخة رقم ${{ github.run_number }} (${{ env.MODE }}).
+            نزّل almasar-android.apk على موبايل أندرويد ونصّبه (اسمح بالتثبيت من مصادر غير معروفة).
+          files: almasar-*.a*
+
+  ios:
+    name: آيفون (محاكي)
+    needs: test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - name: بناء محتوى التطبيق
+        run: |
+          npm ci
+          npm run build:demo
+          cd mobile
+          npm ci
+          node prepare.js "$MODE"
+          npx cap sync ios
+      - name: بناء للمحاكي (بدون توقيع)
+        working-directory: mobile/ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+            -sdk iphonesimulator -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          cd build/Build/Products/Debug-iphonesimulator
+          zip -qry "$GITHUB_WORKSPACE/almasar-ios-simulator.zip" App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: almasar-ios-simulator
+          path: almasar-ios-simulator.zip
+
+  pwa:
+    name: نسخة الويب (تنزل على الآيفون والأندرويد من المتصفح)
+    needs: test
+    runs-on: ubuntu-latest
+    continue-on-error: true # تحتاج تفعيل GitHub Pages مرة وحدة
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build:pwa
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/pwa
+      - id: deploy
+        uses: actions/deploy-pages@v4

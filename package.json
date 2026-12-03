@@ -1,0 +1,28 @@
+{
+  "name": "almasar",
+  "version": "1.0.0",
+  "description": "المسار — منصة تربط طلاب الجامعات بسواق الخطوط",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "seed": "node server/seed.js",
+    "test": "node test/api.test.js",
+    "build:demo": "node demo/build.js",
+    "build:pwa": "node demo/build.js --pwa",
+    "build:all": "node demo/build.js && node demo/build.js --pwa"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.22.3",
+    "leaflet": "^1.9.4",
+    "sql.js": "^1.17.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "buffer": "^6.0.3",
+    "esbuild": "^0.28.2"
+  }
+}

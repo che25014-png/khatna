@@ -1,0 +1,19 @@
+{
+  "name": "almasar-mobile",
+  "private": true,
+  "description": "تطبيق المسار للأندرويد والآيفون (Capacitor)",
+  "scripts": {
+    "prepare:demo": "node prepare.js demo",
+    "prepare:live": "node prepare.js live",
+    "icons": "capacitor-assets generate --iconBackgroundColor #1b1b1b --iconBackgroundColorDark #1b1b1b --splashBackgroundColor #1b1b1b --splashBackgroundColorDark #1b1b1b"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11",
+    "@capacitor/ios": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "3.0.5",
+    "@capacitor/cli": "7.6.11"
+  }
+}

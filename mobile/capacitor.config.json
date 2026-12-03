@@ -1,0 +1,15 @@
+{
+  "appId": "iq.almasar.app",
+  "appName": "المسار",
+  "webDir": "www",
+  "backgroundColor": "#1b1b1b",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "ios": {
+    "contentInset": "never"
+  }
+}
