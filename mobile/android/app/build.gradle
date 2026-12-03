@@ -19,6 +19,13 @@ android {
     }
     // توقيع نسخة المتجر: يشتغل بس إذا حطيت معلومات الـ keystore بأسرار GitHub
     signingConfigs {
+        // مفتاح ثابت لنسخ التجربة حتى كل تحديث ينصّب فوك القديم (مو للمتجر)
+        debug {
+            storeFile file("debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
         release {
             if (System.getenv("ANDROID_KEYSTORE_PATH")) {
                 storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
