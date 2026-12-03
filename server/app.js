@@ -8,6 +8,7 @@ const geo = require('./geo');
 const { UNIVERSITIES, AREAS, PLAN_DAYS, PLAN_LABEL, COMMISSION_RATE } = require('./constants');
 const push = require('./push');
 const otp = require('./otp');
+const gateway = require('./gateway');
 
 const UPLOAD_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'uploads');
 const TZ_OFFSET_MIN = Number(process.env.TZ_OFFSET_MIN || 180); // بغداد UTC+3
@@ -357,6 +358,106 @@ function checkProximity(driverId, pos, req) {
   return fired;
 }
 
+// ── التسديد التلقائي بالبطاقة ──
+const fmtIqd = (n) => `${Number(n).toLocaleString('en')} د.ع`;
+const cardLabel = (m) => (m ? `${m.brand === 'visa' ? 'فيزا' : 'ماستر'} •••• ${m.last4}` : '');
+function payerMethod(s) {
+  if (!s.payment_method_id) return null;
+  return db.get('SELECT * FROM payment_methods WHERE id=? AND active=1', [s.payment_method_id]);
+}
+function stopAutopay(s, reason) {
+  db.run('UPDATE subscriptions SET auto_renew=0 WHERE id=?', [s.id]);
+  notify(s.student_id, 'توقف التسديد التلقائي', reason, `sub:${s.id}`);
+  if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, 'توقف التسديد التلقائي', reason, 'pay');
+}
+// يسحب مبلغ اشتراك من البطاقة (بعد خصم رصيد التعويض). يرجع { ok, amount, wallet_used, error }
+async function chargeSubscription(s, line, reason) {
+  const method = payerMethod(s);
+  if (!method) return { ok: false, error: 'ماكو بطاقة مربوطة' };
+  const student = db.get('SELECT wallet, name FROM users WHERE id=?', [s.student_id]);
+  const walletUsed = Math.min(student.wallet, s.price);
+  const amount = s.price - walletUsed;
+  let ref = null;
+  if (amount > 0) {
+    const r = await gateway.charge(method, amount, `sub-${s.id}-${Date.now()}`);
+    if (!r.ok) return { ok: false, error: r.error, method };
+    ref = r.ref;
+  }
+  db.tx(() => {
+    if (walletUsed > 0) {
+      db.run('UPDATE users SET wallet = wallet - ? WHERE id=?', [walletUsed, s.student_id]);
+      db.run('INSERT INTO wallet_tx (user_id,amount,reason,ref) VALUES (?,?,?,?)', [s.student_id, -walletUsed, 'خصم من رصيد التعويض على الاشتراك', `sub:${s.id}`]);
+    }
+    db.run('INSERT INTO payments (subscription_id,amount,commission,wallet_used,method,provider_ref) VALUES (?,?,?,?,?,?)',
+      [s.id, amount, s.commission, walletUsed, amount > 0 ? 'card' : 'wallet', ref]);
+    db.run('UPDATE subscriptions SET paid=1, fail_count=0 WHERE id=?', [s.id]);
+  });
+  const what = `${line.title} — ${PLAN_LABEL[s.plan]} من ${s.start_date}${s.end_date !== s.start_date ? ` لحد ${s.end_date}` : ''}`;
+  const body = `${amount ? `انسحب ${fmtIqd(amount)} من ${cardLabel(method)}` : 'انسدد من رصيد التعويض'}${walletUsed && amount ? ` (+ ${fmtIqd(walletUsed)} من رصيدك)` : ''} — ${what}`;
+  notify(s.student_id, reason === 'renew' ? 'تجدد اشتراكك تلقائياً ✅' : 'انسدد اشتراكك بالبطاقة ✅', body, 'pay');
+  if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, `انسدد اشتراك ${student.name} ✅`, body, 'pay');
+  notify(line.driver_id, `${student.name} سدد بالبطاقة`, `${what} — المبلغ يوصلك من المسار بعد خصم 5%`, 'pay');
+  return { ok: true, amount, wallet_used: walletUsed, method };
+}
+function nextRunDay(line, fromDate, maxDays = 8) {
+  for (let i = 0; i < maxDays; i++) { const d = addDays(fromDate, i); if (lineRunsOn(line, d)) return d; }
+  return null;
+}
+let billingBusy = false;
+// يشتغل كل شوية: يسدد الاشتراكات الجديدة اللي بيها تسديد تلقائي، ويجدد اللي تنتهي اليوم
+async function runBilling(req) {
+  if (billingBusy) return { skipped: true };
+  billingBusy = true;
+  const t = todayStr(req);
+  const out = { charged: 0, renewed: 0, failed: 0, stopped: 0 };
+  try {
+    // 1) تسديد أول دفعة
+    for (const s of db.all("SELECT * FROM subscriptions WHERE status='active' AND auto_renew=1 AND paid=0 AND payment_method_id IS NOT NULL AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t])) {
+      const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
+      db.run('UPDATE subscriptions SET last_bill_attempt=? WHERE id=?', [t, s.id]);
+      const r = await chargeSubscription(s, line, 'first');
+      if (r.ok) out.charged++; else { out.failed++; failNotice(s, line, r.error); }
+    }
+    // 2) التجديد: الاشتراك ينتهي اليوم (أو انتهى قريب والسيرفر كان طافي)
+    const due = db.all("SELECT * FROM subscriptions WHERE status IN ('active','ended') AND auto_renew=1 AND renewed=0 AND end_date<=? AND end_date>=? AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t, addDays(t, -3), t]);
+    for (const s of due) {
+      db.run('UPDATE subscriptions SET last_bill_attempt=? WHERE id=?', [t, s.id]);
+      const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
+      if (!line || !line.active) { stopAutopay(s, 'الخط تسكّر — دوّر على خط ثاني'); out.stopped++; continue; }
+      const price = priceFor(line, s.plan);
+      if (!price) { stopAutopay(s, `السايق شال الاشتراك ${PLAN_LABEL[s.plan]} من هذا الخط`); out.stopped++; continue; }
+      let start = addDays(s.end_date, 1);
+      if (start < t) start = t;
+      if (s.plan === 'daily') start = nextRunDay(line, start);
+      if (!start) { stopAutopay(s, 'الخط ما عنده أيام دوام قريبة'); out.stopped++; continue; }
+      const end = addDays(start, PLAN_DAYS[s.plan] - 1);
+      if (maxSeatsTaken(line.id, start, end) >= line.seats) { stopAutopay(s, 'الخط ممتلئ للفترة الجاية'); out.stopped++; continue; }
+      const { id } = db.run(
+        `INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,is_alternate,auto_renew,payment_method_id,payer_id,renewed_from)
+         VALUES (?,?,?,?,?,?,?,?,?,'active',0,1,?,?,?)`,
+        [line.id, s.student_id, s.plan, price, commissionOf(price), start, end, s.pickup_lat, s.pickup_lng, s.payment_method_id, s.payer_id, s.id]
+      );
+      const ns = db.get('SELECT * FROM subscriptions WHERE id=?', [id]);
+      const r = await chargeSubscription(ns, line, 'renew');
+      if (r.ok) { db.run('UPDATE subscriptions SET renewed=1 WHERE id=?', [s.id]); out.renewed++; }
+      else {
+        db.run('DELETE FROM subscriptions WHERE id=?', [id]); // ما انسحب → ما ننشئ الفترة الجاية
+        const fails = s.fail_count + 1;
+        db.run('UPDATE subscriptions SET fail_count=? WHERE id=?', [fails, s.id]);
+        out.failed++;
+        if (fails >= 3) { stopAutopay(s, `البطاقة انرفضت 3 مرات (${r.error}). حدّث البطاقة وفعّله مرة ثانية`); out.stopped++; }
+        else failNotice(s, line, r.error, true);
+      }
+    }
+  } finally { billingBusy = false; }
+  return out;
+}
+function failNotice(s, line, error, renewal) {
+  const msg = `${line.title}: ${error}. راح نحاول مرة ثانية باچر — أو ادفع كاش للسايق.`;
+  notify(s.student_id, renewal ? 'ما گدرنا نجدد اشتراكك' : 'ما گدرنا نسحب من البطاقة', msg, `sub:${s.id}`);
+  if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, 'ما گدرنا نسحب من البطاقة', msg, 'pay');
+}
+
 // تحديد عدد الطلبات (ضد التخمين والإزعاج)
 const buckets = new Map();
 function rateLimit(key, max, windowMs) {
@@ -377,7 +478,7 @@ function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', Number(process.env.TRUST_PROXY || 1)); // ورا nginx/Cloudflare
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '12mb', verify: (req, res, buf) => { if (req.originalUrl === '/api/payments/webhook') req.rawBody = buf.toString('utf8'); } }));
   app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
   app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
   // مكتبة الخريطة من السيرفر نفسه (أسرع وتشتغل حتى لو CDN محجوب)
@@ -684,7 +785,7 @@ function createApp() {
     const t = todayStr(req);
     const lines = db.all('SELECT * FROM lines WHERE driver_id=? AND active=1 ORDER BY id DESC', [req.user.id]);
     res.json(lines.map((l) => lineView(l, req, {
-      members: db.all("SELECT s.id,s.plan,s.price,s.commission,s.start_date,s.end_date,s.paid,s.status,s.is_alternate,u.id AS student_id,u.name,u.phone FROM subscriptions s JOIN users u ON u.id=s.student_id WHERE s.line_id=? AND s.status IN ('active','pending','waitlist') ORDER BY s.status, s.id", [l.id]),
+      members: db.all("SELECT s.id,s.plan,s.price,s.commission,s.start_date,s.end_date,s.paid,s.status,s.is_alternate,s.auto_renew,u.id AS student_id,u.name,u.phone FROM subscriptions s JOIN users u ON u.id=s.student_id WHERE s.line_id=? AND s.status IN ('active','pending','waitlist') ORDER BY s.status, s.id", [l.id]),
       runs_today: lineRunsOn(l, t),
     })));
   }));
@@ -702,7 +803,7 @@ function createApp() {
   }));
 
   // ── الاشتراكات ──
-  app.post('/api/subscriptions', auth('student'), wrap((req, res) => {
+  app.post('/api/subscriptions', auth('student'), wrap(async (req, res) => {
     const b = req.body || {};
     const line = db.get("SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id WHERE l.id=? AND l.active=1 AND d.status='approved'", [Number(b.line_id)]);
     if (!line) fail(404, 'الخط غير موجود');
@@ -723,10 +824,16 @@ function createApp() {
     const full = maxSeatsTaken(line.id, start, end) >= line.seats;
     const alternate = !!b.is_alternate;
     let status = full ? 'waitlist' : (alternate ? 'active' : 'pending');
+    let pm = null;
+    if (b.payment_method_id) {
+      pm = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(b.payment_method_id), req.user.id]);
+      if (!pm) fail(400, 'البطاقة غير موجودة');
+    }
     const { id } = db.run(
-      'INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,is_alternate) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      [line.id, req.user.id, b.plan, price, commissionOf(price), start, end, pickupLat, pickupLng, status, alternate ? 1 : 0]
+      'INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,is_alternate,auto_renew,payment_method_id,payer_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [line.id, req.user.id, b.plan, price, commissionOf(price), start, end, pickupLat, pickupLng, status, alternate ? 1 : 0, pm ? 1 : 0, pm ? pm.id : null, pm ? req.user.id : null]
     );
+    if (pm && status === 'active') { const ns = db.get('SELECT * FROM subscriptions WHERE id=?', [id]); await chargeSubscription(ns, line, 'first').then((r) => { if (!r.ok) failNotice(ns, line, r.error); }); }
     const msg = `${req.user.name} — ${PLAN_LABEL[b.plan]} (${price.toLocaleString('en')} د.ع)`;
     if (status === 'pending') notify(line.driver_id, 'طلب انضمام جديد', msg, `sub:${id}`);
     else if (status === 'active') notify(line.driver_id, 'راكب بديل لليوم', msg + ' — حجز تلقائي لأن خطه تعطل', `sub:${id}`);
@@ -740,7 +847,7 @@ function createApp() {
     return s;
   };
 
-  app.post('/api/subscriptions/:id/accept', auth('driver'), wrap((req, res) => {
+  app.post('/api/subscriptions/:id/accept', auth('driver'), wrap(async (req, res) => {
     approvedDriver(req);
     const s = subForDriver(req);
     if (!['pending', 'waitlist'].includes(s.status)) fail(400, 'هذا الطلب مو بانتظار الموافقة');
@@ -748,7 +855,15 @@ function createApp() {
     db.run("UPDATE subscriptions SET status='active' WHERE id=?", [s.id]);
     notify(s.student_id, 'تمت الموافقة على اشتراكك ✅', `${s.title} — يبدي من ${s.start_date}`, `sub:${s.id}`);
     notifyParents(s.student_id, 'اشترك ابنكم/بنتكم بخط', s.title, 'sub');
-    res.json({ ok: true });
+    let payment = null;
+    if (s.auto_renew && s.payment_method_id) {
+      const fresh = db.get('SELECT * FROM subscriptions WHERE id=?', [s.id]);
+      const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
+      payment = await chargeSubscription(fresh, line, 'first');
+      if (!payment.ok) failNotice(fresh, line, payment.error);
+      payment = { ok: payment.ok, amount: payment.amount, error: payment.error };
+    }
+    res.json({ ok: true, payment });
   }));
 
   app.post('/api/subscriptions/:id/reject', auth('driver'), wrap((req, res) => {
@@ -809,7 +924,12 @@ function createApp() {
         dirs[dir] = { trip_status: trip ? trip.status : 'scheduled', attendance: att ? att.status : null, missed_report: rep };
       }
       const rated = db.get('SELECT id FROM ratings WHERE student_id=? AND line_id=? AND week=?', [studentId, line.id, isoWeek(t)]);
-      return { ...s, plan_label: PLAN_LABEL[s.plan], line: lineView(line, req), today, today_status: dirs, rated_this_week: !!rated };
+      const pm = s.payment_method_id ? db.get('SELECT id,brand,last4,user_id FROM payment_methods WHERE id=?', [s.payment_method_id]) : null;
+      const payer = s.payer_id ? db.get('SELECT id,name,role FROM users WHERE id=?', [s.payer_id]) : null;
+      const next = s.auto_renew ? db.get("SELECT id,start_date,end_date FROM subscriptions WHERE renewed_from=?", [s.id]) : null;
+      return { ...s, plan_label: PLAN_LABEL[s.plan], line: lineView(line, req), today, today_status: dirs, rated_this_week: !!rated,
+        autopay: { enabled: !!s.auto_renew, card: pm ? { id: pm.id, label: cardLabel(pm) } : null, payer: payer ? { id: payer.id, name: payer.name, role: payer.role } : null,
+          renews_on: s.auto_renew && !next ? s.end_date : null, fail_count: s.fail_count } };
     });
   }
 
@@ -1248,15 +1368,84 @@ function createApp() {
     res.json({ balance: req.user.wallet, tx: db.all('SELECT * FROM wallet_tx WHERE user_id=? ORDER BY id DESC LIMIT 50', [req.user.id]) });
   }));
 
+  // ── البطاقات والتسديد التلقائي ──
+  const methodView = (m) => ({ id: m.id, brand: m.brand, last4: m.last4, exp: `${String(m.exp_month).padStart(2, '0')}/${String(m.exp_year).slice(-2)}`, label: cardLabel(m), provider: m.provider });
+  app.get('/api/payment-methods', auth('student', 'parent'), wrap((req, res) => {
+    res.json({ provider: gateway.provider(), methods: db.all('SELECT * FROM payment_methods WHERE user_id=? AND active=1 ORDER BY id DESC', [req.user.id]).map(methodView) });
+  }));
+  app.post('/api/payment-methods/session', auth('student', 'parent'), wrap((req, res) => {
+    try { res.json(gateway.createCardSession(req.user.id, `${req.protocol || 'https'}://${req.headers.host || ''}/#/account`)); }
+    catch (e) { if (e.status) fail(e.status, e.message); throw e; }
+  }));
+  // بالتجربة بس: بطاقة ماستر تجريبية (ما ينكتب أي رقم بطاقة حقيقي)
+  app.post('/api/payment-methods/demo', auth('student', 'parent'), wrap((req, res) => {
+    if (!gateway.isDemo()) fail(404, 'غير موجود');
+    if (db.get('SELECT COUNT(*) AS c FROM payment_methods WHERE user_id=? AND active=1', [req.user.id]).c >= 5) fail(400, 'عندك 5 بطاقات، احذف وحدة أولاً');
+    const c = gateway.demoCard(req.body?.kind === 'decline' ? 'decline' : 'ok');
+    const { id } = db.run('INSERT INTO payment_methods (user_id,provider,token,brand,last4,exp_month,exp_year) VALUES (?,?,?,?,?,?,?)', [req.user.id, c.provider, c.token, c.brand, c.last4, c.exp_month, c.exp_year]);
+    res.status(201).json(methodView(db.get('SELECT * FROM payment_methods WHERE id=?', [id])));
+  }));
+  // إشعار البوابة الحقيقية لما المستخدم يحفظ بطاقته (موقّع بـ PAYMENT_WEBHOOK_SECRET)
+  app.post('/api/payments/webhook', wrap((req, res) => {
+    if (!gateway.verifyWebhook(req.rawBody || '', req.headers['x-signature'])) fail(401, 'توقيع غير صالح');
+    const b = req.body || {};
+    if (b.event === 'card.saved') {
+      const uid = Number(b.customer || b.user_id);
+      if (!db.get('SELECT id FROM users WHERE id=?', [uid])) fail(404, 'المستخدم غير موجود');
+      db.run('INSERT INTO payment_methods (user_id,provider,token,brand,last4,exp_month,exp_year) VALUES (?,?,?,?,?,?,?)',
+        [uid, gateway.provider(), cleanStr(b.token, 300), cleanStr(b.brand, 20).toLowerCase() || 'mastercard', cleanStr(b.last4, 4), Number(b.exp_month) || null, Number(b.exp_year) || null]);
+      notify(uid, 'انضافت بطاقتك ✅', `${cleanStr(b.brand, 20)} •••• ${cleanStr(b.last4, 4)}`, 'pay');
+    }
+    res.json({ ok: true });
+  }));
+  app.delete('/api/payment-methods/:id', auth('student', 'parent'), wrap((req, res) => {
+    const m = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(req.params.id), req.user.id]);
+    if (!m) fail(404, 'البطاقة غير موجودة');
+    db.run('UPDATE payment_methods SET active=0 WHERE id=?', [m.id]);
+    const subs = db.all("SELECT * FROM subscriptions WHERE payment_method_id=? AND auto_renew=1 AND status IN ('active','pending','waitlist')", [m.id]);
+    subs.forEach((s) => stopAutopay(s, 'انحذفت البطاقة المربوطة بالاشتراك'));
+    res.json({ ok: true, stopped: subs.length });
+  }));
+  // تشغيل/إيقاف التسديد التلقائي (الطالب أو ولي الأمر ببطاقته)
+  app.post('/api/subscriptions/:id/autopay', auth('student', 'parent'), wrap(async (req, res) => {
+    const s = subForStudentOrParent(req, req.params.id);
+    if (!['active', 'pending', 'waitlist'].includes(s.status)) fail(400, 'الاشتراك منتهي');
+    const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
+    if (req.body?.enabled === false) {
+      db.run('UPDATE subscriptions SET auto_renew=0 WHERE id=?', [s.id]);
+      return res.json({ ok: true, enabled: false });
+    }
+    const pm = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(req.body?.payment_method_id), req.user.id]);
+    if (!pm) fail(400, 'اختار بطاقة');
+    db.run('UPDATE subscriptions SET auto_renew=1, payment_method_id=?, payer_id=?, fail_count=0, last_bill_attempt=NULL WHERE id=?', [pm.id, req.user.id, s.id]);
+    let payment = null;
+    const fresh = db.get('SELECT * FROM subscriptions WHERE id=?', [s.id]);
+    if (fresh.status === 'active' && !fresh.paid) {
+      const r = await chargeSubscription(fresh, line, 'first');
+      if (!r.ok) failNotice(fresh, line, r.error);
+      payment = { ok: r.ok, amount: r.amount, error: r.error };
+    }
+    if (req.user.role === 'parent') notify(s.student_id, 'ولي أمرك فعّل التسديد التلقائي ✅', `${line.title} — ${cardLabel(pm)}`, 'pay');
+    res.json({ ok: true, enabled: true, payment });
+  }));
+  app.post('/api/admin/billing/run', auth('admin'), wrap(async (req, res) => res.json(await runBilling(req))));
+
   // ── أرباح السايق ──
   app.get('/api/driver/earnings', auth('driver'), wrap((req, res) => {
     const pays = db.all('SELECT p.*, s.plan, l.title, u.name FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id JOIN users u ON u.id=s.student_id WHERE l.driver_id=? ORDER BY p.id DESC', [req.user.id]);
     const unpaid = db.all("SELECT s.id,s.price,s.plan,s.start_date,u.name,l.title FROM subscriptions s JOIN lines l ON l.id=s.line_id JOIN users u ON u.id=s.student_id WHERE l.driver_id=? AND s.status='active' AND s.paid=0", [req.user.id]);
     const settled = db.get('SELECT COALESCE(SUM(amount),0) AS s FROM commission_settlements WHERE driver_id=?', [req.user.id]).s;
+    const paidOut = db.get('SELECT COALESCE(SUM(amount),0) AS s FROM driver_payouts WHERE driver_id=?', [req.user.id]).s;
+    const cash = pays.filter((p) => p.method === 'cash');
+    const online = pays.filter((p) => p.method !== 'cash'); // بطاقة أو رصيد: الفلوس عند المسار
     const commission = pays.reduce((a, p) => a + p.commission, 0);
+    const cashCommission = cash.reduce((a, p) => a + p.commission, 0);
+    const onlineNet = online.reduce((a, p) => a + p.amount - p.commission, 0);
     res.json({
-      collected: pays.reduce((a, p) => a + p.amount, 0),
-      commission_total: commission, commission_settled: settled, commission_due: commission - settled,
+      collected: cash.reduce((a, p) => a + p.amount, 0),
+      card_total: online.reduce((a, p) => a + p.amount, 0),
+      card_net: onlineNet, paid_out: paidOut, payout_due: onlineNet - paidOut,
+      commission_total: commission, commission_settled: settled, commission_due: cashCommission - settled,
       net: pays.reduce((a, p) => a + p.amount, 0) - commission,
       unpaid, unpaid_total: unpaid.reduce((a, u) => a + u.price, 0), payments: pays,
     });
@@ -1267,6 +1456,7 @@ function createApp() {
     const c = (sql, p = []) => db.get(sql, p).c;
     const commission = db.get('SELECT COALESCE(SUM(commission),0) AS c FROM payments').c;
     const settled = db.get('SELECT COALESCE(SUM(amount),0) AS c FROM commission_settlements').c;
+    const cashComm = db.get("SELECT COALESCE(SUM(commission),0) AS c FROM payments WHERE method='cash'").c;
     res.json({
       students: c("SELECT COUNT(*) AS c FROM users WHERE role='student'"),
       parents: c("SELECT COUNT(*) AS c FROM users WHERE role='parent'"),
@@ -1275,8 +1465,11 @@ function createApp() {
       lines: c('SELECT COUNT(*) AS c FROM lines WHERE active=1'),
       subscriptions: c("SELECT COUNT(*) AS c FROM subscriptions WHERE status='active'"),
       subscriptions_value: db.get("SELECT COALESCE(SUM(price),0) AS c FROM subscriptions WHERE status='active'").c,
-      commission_earned: commission, commission_settled: settled, commission_due: commission - settled,
+      commission_earned: commission, commission_settled: settled, commission_due: cashComm - settled,
       commission_expected: db.get("SELECT COALESCE(SUM(commission),0) AS c FROM subscriptions WHERE status='active' AND paid=0").c,
+      card_collected: db.get("SELECT COALESCE(SUM(amount),0) AS c FROM payments WHERE method<>'cash'").c,
+      payouts_due: db.get("SELECT COALESCE(SUM(amount - commission),0) AS c FROM payments WHERE method<>'cash'").c - db.get('SELECT COALESCE(SUM(amount),0) AS c FROM driver_payouts').c,
+      autopay_subs: c("SELECT COUNT(*) AS c FROM subscriptions WHERE status='active' AND auto_renew=1"),
       open_reports: c("SELECT COUNT(*) AS c FROM reports WHERE status='open'"),
       open_missed: c("SELECT COUNT(*) AS c FROM missed_reports WHERE status='open'"),
       open_requests: c("SELECT COUNT(*) AS c FROM line_requests WHERE status='open'"),
@@ -1340,10 +1533,12 @@ function createApp() {
 
   app.get('/api/admin/commissions', auth('admin'), wrap((req, res) => {
     const rows = db.all(`SELECT u.id, u.name, u.phone,
-      (SELECT COALESCE(SUM(p.commission),0) FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id WHERE l.driver_id=u.id) AS earned,
-      (SELECT COALESCE(SUM(amount),0) FROM commission_settlements c WHERE c.driver_id=u.id) AS settled
+      (SELECT COALESCE(SUM(p.commission),0) FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id WHERE l.driver_id=u.id AND p.method='cash') AS earned,
+      (SELECT COALESCE(SUM(amount),0) FROM commission_settlements c WHERE c.driver_id=u.id) AS settled,
+      (SELECT COALESCE(SUM(p.amount - p.commission),0) FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id WHERE l.driver_id=u.id AND p.method<>'cash') AS card_net,
+      (SELECT COALESCE(SUM(amount),0) FROM driver_payouts o WHERE o.driver_id=u.id) AS paid_out
       FROM users u JOIN drivers d ON d.user_id=u.id WHERE d.status='approved'`);
-    res.json(rows.map((r) => ({ ...r, due: r.earned - r.settled })));
+    res.json(rows.map((r) => ({ ...r, due: r.earned - r.settled, payout_due: r.card_net - r.paid_out })));
   }));
   app.post('/api/admin/commissions/settle', auth('admin'), wrap((req, res) => {
     const did = Number(req.body?.driver_id), amount = Number(req.body?.amount);
@@ -1351,6 +1546,16 @@ function createApp() {
     if (!Number.isInteger(amount) || amount <= 0) fail(400, 'المبلغ غير صحيح');
     db.run('INSERT INTO commission_settlements (driver_id,amount) VALUES (?,?)', [did, amount]);
     notify(did, 'تم استلام عمولة المسار', `${amount.toLocaleString('en')} د.ع — شكراً`, 'commission');
+    res.json({ ok: true });
+  }));
+
+  // المسار يحوّل للسايق فلوس الدفع بالبطاقة بعد خصم العمولة
+  app.post('/api/admin/payouts', auth('admin'), wrap((req, res) => {
+    const did = Number(req.body?.driver_id), amount = Number(req.body?.amount);
+    if (!db.get('SELECT user_id FROM drivers WHERE user_id=?', [did])) fail(404, 'السايق غير موجود');
+    if (!Number.isInteger(amount) || amount <= 0) fail(400, 'المبلغ غير صحيح');
+    db.run('INSERT INTO driver_payouts (driver_id,amount) VALUES (?,?)', [did, amount]);
+    notify(did, 'وصلك تحويل من المسار 💰', `${fmtIqd(amount)} — فلوس الاشتراكات المدفوعة بالبطاقة`, 'payout');
     res.json({ ok: true });
   }));
 
@@ -1389,6 +1594,7 @@ function createApp() {
   });
   // أي مسار ثاني يرجع الواجهة
   app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+  app.runBilling = runBilling;
   return app;
 }
 

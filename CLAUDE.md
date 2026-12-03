@@ -7,7 +7,7 @@
 npm install
 npm run seed          # بيانات تجريبية (npm run seed -- --force حتى تمسح وتعيد)
 npm start             # http://localhost:3000
-npm test              # 142 اختبار للباك إند — لازم تبقى كلها ناجحة
+npm test              # 166 اختبار للباك إند — لازم تبقى كلها ناجحة
 npm run build:demo    # dist/almasar-mvp.html (نسخة التجربة، ملف واحد)
 npm run build:pwa     # dist/pwa (نسخة الويب اللي تنزل على الموبايل)
 python3 test/ui_test.py        # اختبار الواجهة (يحتاج السيرفر شغال على 3000 وبيانات seed جديدة)
@@ -16,6 +16,7 @@ python3 test/ui_demo_test.py   # اختبار نسخة التجربة (node test
 
 ## الهيكل
 - `server/app.js` — كل الـ API والمنطق (Express). `server/db.js` قاعدة SQLite عن طريق sql.js (ملف `data/almasar.sqlite`)، والترحيلات بـ `MIGRATIONS`.
+- `server/gateway.js` بوابة الدفع بالبطاقة (demo أو hosted)، والتسديد التلقائي (`runBilling` بـ app.js يشتغل كل 10 دقايق).
 - `server/geo.js` المسافات وأقصر طريق، `server/otp.js` رمز التحقق (console/greenapi/webhook)، `server/push.js` إشعارات FCM.
 - `server/seed-data.js` البيانات التجريبية (يستخدمها السيرفر ونسخة التجربة).
 - `public/` الواجهة: `app.js` (بدون أطر، راوتر بالـ hash)، `styles.css`.
@@ -29,12 +30,14 @@ python3 test/ui_demo_test.py   # اختبار نسخة التجربة (node test
 - العمولة 5% من `COMMISSION_RATE` بـ `server/constants.js`.
 - الأدوار: `student` (وبيه `rider_type`: `student` أو `staff` للدكاترة)، `driver`، `parent`، `admin`. الخط عنده `audience`: `all`/`students`/`staff`.
 - التنبيهات حسب الموقع بـ `checkProximity()` (قريب ≤ 1 كم، وصل ≤ 150 م، الجامعة ≤ 300 م) ويمنع التكرار جدول `trip_alerts`.
+- الدفع بالبطاقة: السيرفر ما يخزن رقم بطاقة أبداً، بس توكن البوابة وآخر 4 أرقام. فلوس البطاقة تروح للمسار، والسايق ياخذ حصته بـ `driver_payouts` بعد 5%. الكاش: السايق يسلّم 5% (`commission_settlements`).
+- التجديد التلقائي: شهري/أسبوعي يبدي اليوم اللي بعد الانتهاء، اليومي ليوم الدوام الجاي. 3 مرات رفض ← يوقف التجديد.
 - بالاختبارات الوقت يتثبت بهيدر `x-test-now` (بس لما `NODE_ENV=test`).
 - بعد أي تعديل: `npm test`، وبعدها `npm run build:demo` إذا تغيرت الواجهة.
 
 ## الشغل الجاي (مقترح)
 1. ربط Firebase: `google-services.json` للأندرويد + `@capacitor/push-notifications` بالتطبيق + `FCM_SERVICE_ACCOUNT` بالسيرفر.
 2. تتبع موقع السايق بالخلفية (الشاشة مطفية): plugin مثل background-geolocation.
-3. الدفع الإلكتروني (زين كاش / FIB). جدول `payments` جاهز وبيه `method`.
+3. ربط بوابة دفع حقيقية (عقد تاجر مع مصرف أو شركة دفع عراقية) وتعبئة `charge()` و`createCardSession()` بـ `server/gateway.js` حسب الـ API مالتها.
 4. إذا كثر المستخدمين: نقل قاعدة البيانات لـ PostgreSQL (الاستعلامات SQL عادية).
 5. توقيع الآيفون ونشره على TestFlight (يحتاج حساب Apple Developer).

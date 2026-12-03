@@ -1,6 +1,6 @@
 // نظام ملفات بالذاكرة + حفظ بـ localStorage (قاعدة البيانات والصور)
 const files = new Map();
-const KEY = 'almasar_demo_fs_v2';
+const KEY = 'almasar_demo_fs_v3';
 const enc = (v) => {
   if (typeof v === 'string') return { t: 's', d: v };
   const bytes = v instanceof Uint8Array ? v : new Uint8Array(v);

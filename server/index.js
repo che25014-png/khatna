@@ -25,6 +25,10 @@ async function start() {
   }
   const app = createApp();
   const server = app.listen(PORT, () => console.log(`\n🚐 المسار شغال على: http://localhost:${PORT}\n`));
+  // التسديد التلقائي: كل 10 دقايق يسدد الجديد ويجدد اللي ينتهي اليوم
+  const bill = () => app.runBilling().then((r) => { if (r.charged || r.renewed || r.failed) console.log('💳 billing', r); }).catch((e) => console.error('billing', e));
+  setTimeout(bill, 5000);
+  setInterval(bill, Number(process.env.BILLING_INTERVAL_MIN || 10) * 60000);
   const shutdown = () => { try { db.saveNow(); } catch (e) {} server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 1500); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

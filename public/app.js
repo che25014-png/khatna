@@ -471,6 +471,7 @@ function lineCard(l, opts = {}) {
       <div class="price">${l.price ? `${iqd(l.price)} <small>/ ${PLAN[l.plan] || ''}</small>` : (l.plans || []).map((p) => `<span class="small"><b>${p.label}</b> ${fmt(p.price)}</span>`).join(' · ')}</div>
       ${l.seats_left === 0 ? '<span class="tag red">ممتلئ</span>' : ''}
     </div>
+    ${(l.plans || []).length > 1 ? `<div class="plans-row">${l.plans.map((p) => `<span class="tag ${p.plan === l.plan ? 'dark' : ''}">${p.label} <span class="num">${fmt(p.price)}</span></span>`).join('')}</div>` : ''}
     ${(l.reasons || []).length ? `<div class="row wrap" style="gap:6px">${l.reasons.map((r) => `<span class="tag green">${esc(r)}</span>`).join('')}</div>` : ''}
   </article>`;
 }
@@ -480,6 +481,63 @@ const SUB_STATUS = { pending: ['بانتظار موافقة السايق', 'ambe
 const TRIP_TXT = { scheduled: 'ما تحرك بعد', started: 'بالطريق', completed: 'وصل', missed: 'ما اجه', cancelled: 'ملغية' };
 const ATT_TXT = { absent: 'مسجل غياب', picked: 'صعد بالخط', arrived: 'وصل ✓', no_show: 'ما كان موجود' };
 
+// ───────────── البطاقات والتسديد التلقائي ─────────────
+const RENEW_TXT = { monthly: 'كل شهر', weekly: 'كل أسبوع', daily: 'كل يوم دوام' };
+async function addCardFlow(after) {
+  const sess = await POST('/api/payment-methods/session').catch((e) => { toast(e.message, true); return null; });
+  if (!sess) return;
+  if (sess.mode === 'redirect') { location.href = sess.url; return; }
+  openModal(`<h2>إضافة بطاقة</h2>
+    <div class="card warn small">نسخة تجربة: ما تنكتب أي بطاقة حقيقية، ولا ينسحب أي فلوس.</div>
+    <p class="small muted">بالنسخة الحقيقية تنفتح صفحة الدفع الآمنة مال المصرف، تكتب بيها بطاقتك (ماستر أو فيزا). المسار ما يشوف رقم البطاقة، ويحفظ بس آخر 4 أرقام.</p>
+    <button class="btn primary block" id="okc">💳 أضف بطاقة ماستر تجريبية •••• 4444</button>
+    <button class="btn ghost block" id="badc">بطاقة تجريبية مرفوضة •••• 0002 (حتى تجرب الفشل)</button>`, (m) => {
+    $('#okc', m).onclick = (e) => act(e.target, async () => { const c = await POST('/api/payment-methods/demo', {}); closeModal(); if (after) after(c); }, 'انضافت البطاقة ✓');
+    $('#badc', m).onclick = (e) => act(e.target, async () => { const c = await POST('/api/payment-methods/demo', { kind: 'decline' }); closeModal(); if (after) after(c); }, 'انضافت البطاقة');
+  });
+}
+async function autopaySheet(sub, after) {
+  const pm = await GET('/api/payment-methods');
+  openModal(`<h2>التسديد التلقائي</h2>
+    <p class="small muted">${esc(sub.line.title)} — ${PLAN[sub.plan]} ${fmt(sub.price)} د.ع. المبلغ ينسحب ${RENEW_TXT[sub.plan]} من البطاقة تلقائياً${sub.paid ? '' : '، وأول دفعة تنسحب هسه'}. وإذا عندك رصيد تعويض ينخصم أولاً. تكدر توقفه بأي وقت.</p>
+    ${pm.methods.length ? `<div class="stack">${pm.methods.map((c, i) => `<label class="card tight row" style="cursor:pointer"><input type="radio" name="card" value="${c.id}" ${i === 0 ? 'checked' : ''} style="width:20px;height:20px"> <b>💳 ${esc(c.label)}</b> <span class="small muted num">${esc(c.exp)}</span></label>`).join('')}</div>` : '<p class="muted">ما عندك بطاقة بعد.</p>'}
+    <button class="btn ghost block" id="addc">+ أضف بطاقة</button>
+    ${pm.methods.length ? '<button class="btn primary block" id="okap">فعّل التسديد التلقائي</button>' : ''}`, (m) => {
+    $('#addc', m).onclick = () => { closeModal(); addCardFlow(() => autopaySheet(sub, after)); };
+    const ok = $('#okap', m);
+    if (ok) ok.onclick = (e) => act(e.target, async () => {
+      const id = Number(($('input[name=card]:checked', m) || {}).value);
+      const r = await POST(`/api/subscriptions/${sub.id}/autopay`, { payment_method_id: id });
+      closeModal();
+      if (r.payment && !r.payment.ok) toast('انفعّل، بس البطاقة انرفضت: ' + r.payment.error, true);
+      else toast(r.payment ? `انسحب ${fmt(r.payment.amount)} د.ع وانفعّل التجديد ✓` : 'انفعّل التسديد التلقائي ✓');
+      if (after) after();
+    });
+  });
+}
+function autopayLine(s) {
+  const a = s.autopay || {};
+  if (!['active', 'pending', 'waitlist'].includes(s.status)) return '';
+  if (!a.enabled) return `<div class="autopay off"><span>💵 الدفع كاش للسايق</span><button class="btn sm" data-autopay="${s.id}">💳 فعّل التسديد التلقائي</button></div>`;
+  return `<div class="autopay on"><span>🔁 ${a.renews_on ? `يتجدد تلقائياً بـ <b class="num">${a.renews_on}</b>` : 'التسديد التلقائي شغال'} — ${esc(a.card ? a.card.label : '')}${a.payer && a.payer.role === 'parent' ? ` (يدفع ${esc(a.payer.name)})` : ''}${a.fail_count ? ` <span class="tag red">انرفضت ${a.fail_count}</span>` : ''}</span><button class="btn sm ghost" data-autopay-off="${s.id}">وقّف</button></div>`;
+}
+function bindAutopay(subs, after) {
+  $$('[data-autopay]').forEach((b) => (b.onclick = () => autopaySheet(subs.find((x) => x.id == b.dataset.autopay), after)));
+  $$('[data-autopay-off]').forEach((b) => (b.onclick = async () => {
+    if (await confirmBox('توقف التسديد التلقائي؟', 'الاشتراك يكمل لحد نهايته، وبعدها ما يتجدد.', 'وقّف')) act(b, () => POST(`/api/subscriptions/${b.dataset.autopayOff}/autopay`, { enabled: false }), 'توقف').then(after);
+  }));
+}
+async function cardsCard() {
+  const pm = await GET('/api/payment-methods').catch(() => ({ methods: [] }));
+  return `<div class="card stack" id="cardsBox"><div class="row between"><h3>💳 البطاقات (التسديد التلقائي)</h3><button class="btn sm dark" id="addCard">+ أضف</button></div>
+    ${pm.methods.length ? `<div class="list">${pm.methods.map((c) => `<div class="item"><div class="grow"><b>${esc(c.label)}</b> <span class="small muted num">${esc(c.exp)}</span></div><button class="btn sm danger" data-delcard="${c.id}">احذف</button></div>`).join('')}</div>`
+      : '<p class="small muted">أضف بطاقة ماستر أو فيزا حتى ينسحب الاشتراك تلقائياً كل شهر أو أسبوع أو يوم، بدون ما تدفع كاش.</p>'}</div>`;
+}
+function bindCards(after) {
+  const a = $('#addCard'); if (a) a.onclick = () => addCardFlow(after);
+  $$('[data-delcard]').forEach((b) => (b.onclick = async () => { if (await confirmBox('حذف البطاقة؟', 'أي اشتراك مربوط بيها يوقف تجديده التلقائي.', 'احذف', true)) act(b, () => api('DELETE', `/api/payment-methods/${b.dataset.delcard}`), 'انحذفت').then(after); }));
+}
+
 // ───────────── الطالب ─────────────
 async function screenStudentHome() {
   loading('الرئيسية');
@@ -487,6 +545,10 @@ async function screenStudentHome() {
   const todays = subs.filter((s) => s.today);
   const pending = subs.filter((s) => s.status !== 'active');
   let tab = 'best';
+  const cats = ['monthly', 'weekly', 'daily'].map((p) => {
+    const ls = (match.best || []).filter((l) => (l.plans || []).some((x) => x.plan === p));
+    return { p, count: ls.length, min: ls.length ? Math.min(...ls.map((l) => l.plans.find((x) => x.plan === p).price)) : null };
+  });
   const todayCard = (s) => {
     const go_ = s.today_status.go, ret = s.today_status.return;
     const active = ret && go_.trip_status === 'completed' ? ret : go_;
@@ -510,7 +572,10 @@ async function screenStudentHome() {
         ${canArrive ? `<button class="btn" data-arrive="${s.id}" data-dir="${dir}">✓ وصلت</button>` : active.attendance === 'absent'
           ? `<button class="btn" data-unabsent="${s.id}">رجّعني، رايح</button>` : active.trip_status === 'scheduled' ? `<button class="btn" data-absent="${s.id}">ما رايح اليوم</button>` : '<span></span>'}
       </div>
-      ${active.trip_status === 'scheduled' && active.attendance !== 'absent' && !active.missed_report ? `<button class="btn sm" style="border-color:#666" data-missed="${s.id}" data-dir="${dir}">الخط ما اجه؟</button>` : ''}`}
+      <div class="row wrap" style="gap:6px">
+        ${active.trip_status === 'scheduled' && active.attendance !== 'absent' && !active.missed_report ? `<button class="btn sm" style="border-color:#666" data-missed="${s.id}" data-dir="${dir}">الخط ما اجه؟</button>` : ''}
+        ${active.trip_status !== 'completed' ? `<button class="btn sm" style="border-color:#666" data-alt="${s.id}" data-dir="${dir}">🔁 خط بديل لليوم</button>` : ''}
+      </div>`}
     </section>`;
   };
   const draw = () => {
@@ -522,12 +587,15 @@ async function screenStudentHome() {
       ${pending.map((s) => `<div class="card warn row between"><div><b>${esc(s.line.title)}</b><div class="small">${SUB_STATUS[s.status][0]}</div></div><button class="btn sm" data-go="#/s/subs">التفاصيل</button></div>`).join('')}
       ${!subs.length ? `<div class="card hl stack"><h2>ما عندك خط بعد</h2><p class="muted">اخترنالك خطوط حسب مكان بيتك وجامعتك. اختار واحد واشترك.</p></div>` : ''}
       ${subs.length && !todays.length && !pending.length ? '<div class="card"><p class="muted">ماكو رحلة إلك اليوم.</p></div>' : ''}
+      <div class="section-title"><h2>أصناف الخطوط</h2></div>
+      <div class="cats">${cats.map((c) => `<button class="cat" data-cat="${c.p}"><b>${PLAN[c.p]}</b><span>${c.count} ${c.count === 1 ? 'خط' : 'خطوط'}</span><span class="small">${c.min ? `يبدي من <span class="num">${fmt(c.min)}</span>` : '—'}</span></button>`).join('')}</div>
       <div class="section-title"><h2>خطوط مقترحة إلك</h2><button class="btn sm ghost" data-go="#/s/search">الكل</button></div>
       <div class="chips">${[['best', 'الأفضل تطابقاً'], ['nearest', 'الأقرب'], ['cheapest', 'الأرخص'], ['available', 'المتوفر']].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
       ${list.length ? list.slice(0, 3).map((l) => lineCard(l)).join('') : empty('🚐', 'ماكو خطوط مناسبة حالياً')}
       <div class="card row between"><div><b>ما لگيت خط يناسبك؟</b><div class="small muted">اطلب خط، وإذا تجمعتوا يوصل للسواق</div></div><button class="btn dark sm" id="reqBtn">اطلب خط</button></div>
       <button class="sos" id="sos">🚨 طوارئ</button>`);
     $$('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; draw(); }));
+    $$('[data-cat]').forEach((b) => (b.onclick = () => { S.searchPlan = b.dataset.cat; go('#/s/search'); }));
     bindLineCards();
     $$('[data-track]').forEach((b) => (b.onclick = () => go(`#/track/${b.dataset.track}`)));
     $$('[data-alt]').forEach((b) => (b.onclick = () => go(`#/alt/${b.dataset.alt}/${b.dataset.dir}`)));
@@ -598,7 +666,8 @@ async function sosFlow() {
 async function screenSearch() {
   loading('دوّر على خط');
   const meta = S.meta, u = S.user;
-  const q = { university: u.university || '', time: '', plan: '', lat: '', lng: '', tab: 'best' };
+  const q = { university: u.university || '', time: '', plan: S.searchPlan || '', lat: '', lng: '', tab: 'best' };
+  S.searchPlan = null;
   let data = null;
   const load = async () => {
     const p = new URLSearchParams({ university: q.university || 'all', time: q.time, plan: q.plan, lat: q.lat, lng: q.lng });
@@ -665,8 +734,11 @@ async function screenLine(id) {
       <h3>اختار نوع الاشتراك</h3>
       <div class="stack" id="plans">${l.plans.map((p) => `<label class="card tight row between" style="cursor:pointer"><span class="row"><input type="radio" name="plan" value="${p.plan}" ${p.plan === plan ? 'checked' : ''} style="width:20px;height:20px"> <b>${p.label}</b></span><span class="price">${iqd(p.price)}</span></label>`).join('')}</div>
       <label class="f">يبدي من<input type="date" id="start" value="${S.meta.today}" min="${S.meta.today}"></label>
+      <div class="f"><span class="small" style="font-weight:500">طريقة الدفع</span>
+        <div class="seg" id="paySeg"><button type="button" data-pay="cash" class="on">💵 كاش للسايق</button><button type="button" data-pay="card">💳 بطاقة — تسديد تلقائي</button></div></div>
+      <div id="cardBox" class="stack" hidden></div>
       <button class="btn primary block" id="sub">${l.seats_left ? 'اشترك' : 'سجّلني بقائمة الانتظار'}</button>
-      <p class="small muted">السايق يوافق على طلبك، والدفع كاش للسايق. إذا عندك رصيد تعويض ينخصم تلقائياً.</p>
+      <p class="small muted" id="payNote">السايق يوافق على طلبك، والدفع كاش للسايق. إذا عندك رصيد تعويض ينخصم تلقائياً.</p>
     </div>` : ''}
     <div class="section-title"><h2>آراء الطلاب</h2></div>
     ${l.reviews.length ? `<div class="card list">${l.reviews.map((r) => `<div class="item"><div class="grow"><div class="row between"><b>${esc(r.name)}</b><span class="stars">${'★'.repeat(r.stars)}</span></div>${r.comment ? `<p class="small">${esc(r.comment)}</p>` : ''}</div></div>`).join('')}</div>` : '<p class="muted small">ماكو تقييمات بعد.</p>'}
@@ -683,11 +755,29 @@ async function screenLine(id) {
     m.fitBounds(bounds, { padding: [30, 30], animate: false });
     if (role === 'student') m.on('click', (e) => setP({ lat: e.latlng.lat, lng: e.latlng.lng }));
   }
-  $$('input[name=plan]').forEach((r) => (r.onchange = () => (plan = r.value)));
+  let payMode = 'cash', cardId = null;
+  const drawPay = async () => {
+    const box = $('#cardBox'); if (!box) return;
+    $$('[data-pay]').forEach((x) => x.classList.toggle('on', x.dataset.pay === payMode));
+    box.hidden = payMode !== 'card';
+    $('#payNote').textContent = payMode === 'card'
+      ? `أول دفعة تنسحب من البطاقة لما يوافق السايق، وبعدها تتجدد ${RENEW_TXT[plan]} تلقائياً. تكدر توقفها بأي وقت.`
+      : 'السايق يوافق على طلبك، والدفع كاش للسايق. إذا عندك رصيد تعويض ينخصم تلقائياً.';
+    if (payMode !== 'card') return;
+    const pm = await GET('/api/payment-methods');
+    if (pm.methods.length && !pm.methods.some((c) => c.id === cardId)) cardId = pm.methods[0].id;
+    box.innerHTML = pm.methods.map((c) => `<label class="card tight row" style="cursor:pointer"><input type="radio" name="card" value="${c.id}" ${c.id === cardId ? 'checked' : ''} style="width:20px;height:20px"> <b>💳 ${esc(c.label)}</b></label>`).join('')
+      + '<button type="button" class="btn ghost sm" id="addCard2">+ أضف بطاقة</button>';
+    $$('input[name=card]', box).forEach((r) => (r.onchange = () => (cardId = Number(r.value))));
+    $('#addCard2').onclick = () => addCardFlow((c) => { cardId = c.id; drawPay(); });
+  };
+  $$('[data-pay]').forEach((b) => (b.onclick = () => { payMode = b.dataset.pay; drawPay(); }));
+  $$('input[name=plan]').forEach((r) => (r.onchange = () => { plan = r.value; drawPay(); }));
   const sb = $('#sub');
   if (sb) sb.onclick = () => act(sb, async () => {
-    const r = await POST('/api/subscriptions', { line_id: l.id, plan, start_date: $('#start').value, pickup_lat: pickup && pickup.lat, pickup_lng: pickup && pickup.lng });
-    toast(r.status === 'waitlist' ? 'الخط ممتلئ — انضفت لقائمة الانتظار' : 'وصل طلبك للسايق، راح يوصلك إشعار بالموافقة');
+    if (payMode === 'card' && !cardId) throw new Error('أضف بطاقة أولاً');
+    const r = await POST('/api/subscriptions', { line_id: l.id, plan, start_date: $('#start').value, pickup_lat: pickup && pickup.lat, pickup_lng: pickup && pickup.lng, payment_method_id: payMode === 'card' ? cardId : undefined });
+    toast(r.status === 'waitlist' ? 'الخط ممتلئ — انضفت لقائمة الانتظار' : payMode === 'card' ? 'وصل طلبك للسايق — أول ما يوافق ينسحب من البطاقة' : 'وصل طلبك للسايق، راح يوصلك إشعار بالموافقة');
     go('#/s/subs');
   });
   $('#rep').onclick = () => reportSheet(l.id);
@@ -714,8 +804,9 @@ async function screenSubs() {
         <div class="meta"><span><b>${esc(s.plan_label)}</b> · ${iqd(s.price)}</span><span>من <b class="num">${s.start_date}</b> إلى <b class="num">${s.end_date}</b></span>
           ${s.status === 'active' ? (s.paid ? '<span class="tag green">مدفوع</span>' : '<span class="tag amber">غير مدفوع</span>') : ''}${s.is_alternate ? '<span class="tag blue">خط بديل</span>' : ''}</div>
         <div class="small muted">${esc(s.line.driver.name)} · ${esc(s.line.driver.car_model || '')} · ${stars(s.line.driver.rating)}</div>
+        ${autopayLine(s)}
         <div class="row wrap" style="gap:6px">
-          ${s.status === 'active' ? `<button class="btn sm dark" data-track="${s.id}">تتبع</button><button class="btn sm" data-absent="${s.id}">غياب</button>` : ''}
+          ${s.status === 'active' ? `<button class="btn sm dark" data-track="${s.id}">تتبع</button><button class="btn sm" data-absent="${s.id}">غياب</button><button class="btn sm" data-alt="${s.id}" data-dir="go">🔁 خط بديل</button>` : ''}
           ${s.status === 'active' && !s.rated_this_week && s.start_date <= S.meta.today ? `<button class="btn sm" data-rate="${s.line.id}">قيّم السايق</button>` : ''}
           <button class="btn sm ghost" data-line="${s.line.id}">الخط</button>
           <button class="btn sm danger" data-cancel="${s.id}">إلغاء</button>
@@ -731,6 +822,8 @@ async function screenSubs() {
   $$('[data-track]').forEach((b) => (b.onclick = () => go(`#/track/${b.dataset.track}`)));
   $$('[data-absent]').forEach((b) => (b.onclick = () => absentSheet(Number(b.dataset.absent), subs.find((s) => s.id == b.dataset.absent), screenSubs)));
   $$('[data-rate]').forEach((b) => (b.onclick = () => rateSheet(Number(b.dataset.rate), screenSubs)));
+  $$('[data-alt]').forEach((b) => (b.onclick = () => go(`#/alt/${b.dataset.alt}/${b.dataset.dir}`)));
+  bindAutopay(subs, screenSubs);
   $$('[data-cancel]').forEach((b) => (b.onclick = async () => { if (await confirmBox('إلغاء الاشتراك؟', 'المقعد راح ينعطي لغيرك.', 'ألغي', true)) act(b, () => POST(`/api/subscriptions/${b.dataset.cancel}/cancel`), 'انلغى').then(screenSubs); }));
   $$('[data-delreq]').forEach((b) => (b.onclick = () => act(b, () => api('DELETE', `/api/requests/${b.dataset.delreq}`), 'انحذف').then(screenSubs)));
   $('#req').onclick = requestSheet;
@@ -838,7 +931,7 @@ async function screenAlternates(subId, dir) {
   loading('خط بديل');
   const alts = await GET(`/api/subscriptions/${subId}/alternates?direction=${dir}`);
   shell('خط بديل لليوم', `
-    <div class="card warn"><b>خطك ما يشتغل ${dir === 'go' ? 'بالذهاب' : 'بالرجعة'} اليوم.</b><p class="small">هاي خطوط قريبة منك لنفس الجامعة ووقت قريب. الحجز اليومي يتأكد فوراً.</p></div>
+    <div class="card warn"><b>خطوط بديلة لليوم (${dir === 'go' ? 'الذهاب' : 'الرجعة'})</b><p class="small">إذا خطك تأخر، أو تعطل، أو ما تكدر تلحگه: هاي خطوط قريبة منك لنفس الجامعة وبوقت قريب، وبيها مقاعد فارغة. الحجز اليومي يتأكد فوراً.</p></div>
     ${alts.length ? alts.map((a) => `${lineCard({ ...a, price: a.day_price, plan: 'daily' }, { score: false })}
       <div class="row" style="gap:8px;margin-top:-6px"><span class="small muted grow">${a.time_diff_min > 0 ? `يطلع بعد خطك بـ ${a.time_diff_min} دقيقة` : a.time_diff_min < 0 ? `يطلع قبل خطك بـ ${-a.time_diff_min} دقيقة` : 'نفس الوقت'}</span>
       ${a.has_daily ? `<button class="btn primary sm" data-book="${a.id}">احجز اليوم بـ ${fmt(a.day_price)}</button>` : `<button class="btn sm" data-line="${a.id}">التفاصيل</button>`}</div>`).join('')
@@ -978,7 +1071,7 @@ async function screenDriverLines() {
         ${pend.length ? `<div class="card warn tight stack"><b>طلبات انضمام (${pend.length})</b>${pend.map((x) => `<div class="row between"><div><b>${esc(x.name)}</b> <span class="small">${PLAN[x.plan]} · ${fmt(x.price)} · من <span class="num">${x.start_date}</span></span></div><div class="row" style="gap:6px"><button class="btn sm dark" data-acc="${x.id}">قبول</button><button class="btn sm ghost" data-rej="${x.id}">رفض</button></div></div>`).join('')}</div>` : ''}
         ${wait.length ? `<div class="card tight stack"><b>قائمة الانتظار (${wait.length})</b>${wait.map((x) => `<div class="row between"><span>${esc(x.name)} · ${PLAN[x.plan]}</span><button class="btn sm" data-acc="${x.id}">قبول</button></div>`).join('')}</div>` : ''}
         <div class="list">${act_.map((x) => `<div class="item"><div class="grow"><b>${esc(x.name)}</b> ${x.is_alternate ? '<span class="tag blue">بديل</span>' : ''}<div class="small muted">${PLAN[x.plan]} · ${fmt(x.price)} د.ع · لحد <span class="num">${x.end_date}</span></div></div>
-          ${x.paid ? '<span class="tag green">مدفوع</span>' : `<button class="btn sm primary" data-pay="${x.id}" data-price="${x.price}" data-name="${esc(x.name)}">استلمت</button>`}<a class="btn sm ghost" href="tel:${esc(x.phone)}">📞</a></div>`).join('') || '<p class="small muted">ماكو مشتركين بعد.</p>'}</div>
+          ${x.paid ? `<span class="tag green">${x.auto_renew ? 'مدفوع 💳🔁' : 'مدفوع'}</span>` : `<button class="btn sm primary" data-pay="${x.id}" data-price="${x.price}" data-name="${esc(x.name)}">استلمت</button>`}<a class="btn sm ghost" href="tel:${esc(x.phone)}">📞</a></div>`).join('') || '<p class="small muted">ماكو مشتركين بعد.</p>'}</div>
         <button class="btn sm danger" data-close-line="${l.id}">سكّر الخط</button>
       </section>`;
     }).join('') : empty('🛣️', 'ما عندك خطوط')}`);
@@ -1065,10 +1158,13 @@ async function screenEarnings() {
       <div class="stat"><div class="k">صافي بعد العمولة</div><div class="v">${iqd(e.net)}</div></div>
       <div class="stat brand"><div class="k">عمولة المسار المستحقة (5%)</div><div class="v">${iqd(e.commission_due)}</div></div>
       <div class="stat"><div class="k">باقي عند الطلاب</div><div class="v">${iqd(e.unpaid_total)}</div></div>
+      <div class="stat"><div class="k">💳 مدفوع بالبطاقة (عند المسار)</div><div class="v">${iqd(e.card_total)}</div></div>
+      <div class="stat brand"><div class="k">💰 يوصلك من المسار (بعد 5%)</div><div class="v">${iqd(e.payout_due)}</div></div>
     </div>
+    <p class="small muted">الكاش تستلمه إنت وتسلّم 5% للمسار. البطاقة: المسار يستلم المبلغ ويحوّلك حصتك بعد خصم 5%.</p>
     ${e.unpaid.length ? `<div class="section-title"><h2>ما دافعين بعد</h2></div><div class="card list">${e.unpaid.map((u) => `<div class="item"><div class="grow"><b>${esc(u.name)}</b><div class="small muted">${esc(u.title)} · ${PLAN[u.plan]}</div></div><b>${fmt(u.price)}</b></div>`).join('')}</div><button class="btn sm" data-go="#/d/lines">سجّل الدفعات من صفحة خطوطي</button>` : ''}
     <div class="section-title"><h2>آخر الدفعات</h2></div>
-    <div class="card list">${e.payments.length ? e.payments.map((p) => `<div class="item"><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.title)} · ${PLAN[p.plan]} · <span class="num">${esc(p.created_at.slice(0, 10))}</span></div></div><div style="text-align:left"><b>${fmt(p.amount)}</b><div class="small muted">عمولة ${fmt(p.commission)}</div></div></div>`).join('') : '<p class="muted">ماكو دفعات بعد.</p>'}</div>`);
+    <div class="card list">${e.payments.length ? e.payments.map((p) => `<div class="item"><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.title)} · ${PLAN[p.plan]} · <span class="num">${esc(p.created_at.slice(0, 10))}</span></div></div><div style="text-align:left"><b>${fmt(p.amount)}</b><div class="small muted">${p.method === 'cash' ? '💵 كاش' : '💳 بطاقة'} · عمولة ${fmt(p.commission)}</div></div></div>`).join('') : '<p class="muted">ماكو دفعات بعد.</p>'}</div>`);
   $$('[data-go]').forEach((b) => (b.onclick = () => go(b.dataset.go)));
 }
 
@@ -1076,6 +1172,7 @@ async function screenEarnings() {
 async function screenParent() {
   loading('أولادي');
   const kids = await GET('/api/parent/children');
+  const cardsHtml = await cardsCard();
   const dirTxt = (x) => (x.attendance ? ATT_TXT[x.attendance] : TRIP_TXT[x.trip_status]);
   shell('أولادي', `
     ${kids.map((k) => `<section class="card stack">
@@ -1084,9 +1181,11 @@ async function screenParent() {
         <b>${esc(s.line.title)}</b>
         <div class="small muted">${esc(s.line.driver.name)} ${s.line.driver.verified ? '<span class="verified">✓ موثّق</span>' : ''} · ${esc(s.line.driver.car_model || '')} ${esc(s.line.driver.car_color || '')} · ${esc(s.line.driver.plate || '')}</div>
         ${s.today ? `<div class="meta"><span>الذهاب: <b>${dirTxt(s.today_status.go)}</b></span>${s.today_status.return ? `<span>الرجعة: <b>${dirTxt(s.today_status.return)}</b></span>` : ''}</div>` : '<p class="small muted">ماكو رحلة اليوم</p>'}
+        ${autopayLine(s)}
         <div class="btns"><button class="btn dark sm" data-track="${s.id}">تتبع</button><button class="btn sm" data-absent="${s.id}">سجّل غياب</button></div>
       </div>`).join('') || '<p class="small muted">ما عنده خط فعّال.</p>'}
     </section>`).join('')}
+    ${kids.length ? cardsHtml : ''}
     <form class="card form" id="lf">
       <h3>${kids.length ? 'اربط ابن أو بنت ثانية' : 'اربط حساب ابنك أو بنتك'}</h3>
       <p class="small muted">الكود موجود بصفحة "حسابي" عند الطالب.</p>
@@ -1095,6 +1194,8 @@ async function screenParent() {
     </form>`);
   $$('[data-track]').forEach((b) => (b.onclick = () => go(`#/track/${b.dataset.track}`)));
   $$('[data-absent]').forEach((b) => { const s = kids.flatMap((k) => k.subscriptions).find((x) => x.id == b.dataset.absent); b.onclick = () => absentSheet(s.id, s, screenParent); });
+  bindAutopay(kids.flatMap((k) => k.subscriptions), screenParent);
+  bindCards(screenParent);
   const f = $('#lf');
   f.onsubmit = (e) => { e.preventDefault(); act(f.querySelector('button'), async () => { const r = await POST('/api/parent/link', { code: f.code.value }); toast(`انربط حساب ${r.student.name} ✓`); screenParent(); }); };
 }
@@ -1109,10 +1210,12 @@ async function screenAdminDash() {
       <div class="stat"><div class="k">عمولة عند السواق</div><div class="v">${iqd(s.commission_due)}</div></div>
       <div class="stat"><div class="k">عمولة متوقعة (غير مدفوع)</div><div class="v">${iqd(s.commission_expected)}</div></div>
       <div class="stat"><div class="k">قيمة الاشتراكات الفعالة</div><div class="v">${iqd(s.subscriptions_value)}</div></div>
+      <div class="stat"><div class="k">💳 مدفوع بالبطاقة</div><div class="v">${iqd(s.card_collected)}</div></div>
+      <div class="stat"><div class="k">مستحق للسواق (تحويل)</div><div class="v">${iqd(s.payouts_due)}</div></div>
       <div class="stat"><div class="k">طلاب</div><div class="v">${s.students}</div></div>
       <div class="stat"><div class="k">سواق موثقين</div><div class="v">${s.drivers}</div></div>
       <div class="stat"><div class="k">خطوط فعالة</div><div class="v">${s.lines}</div></div>
-      <div class="stat"><div class="k">اشتراكات فعالة</div><div class="v">${s.subscriptions}</div></div>
+      <div class="stat"><div class="k">اشتراكات فعالة</div><div class="v">${s.subscriptions} <span class="small muted">(🔁 ${s.autopay_subs} تلقائي)</span></div></div>
     </div>
     ${s.drivers_pending ? `<div class="card warn row between"><b>${s.drivers_pending} سايق بانتظار التوثيق</b><button class="btn sm dark" data-go="#/a/drivers">راجع</button></div>` : ''}
     ${s.open_reports || s.open_missed ? `<div class="card bad row between"><b>${s.open_reports} بلاغ · ${s.open_missed} "ما اجه" للمراجعة</b><button class="btn sm dark" data-go="#/a/reports">راجع</button></div>` : ''}
@@ -1190,7 +1293,12 @@ async function screenAdminMoney() {
   loading('العمولات');
   const [rows, hol] = await Promise.all([GET('/api/admin/commissions'), GET('/api/admin/holidays')]);
   shell('العمولات والعطل', `
-    <p class="small muted">العمولة 5% من كل اشتراك ينسجل مدفوع. السايق يسلمها للإدارة وتسجلها هنا.</p>
+    <div class="section-title"><h2>💳 تحويلات للسواق (الدفع بالبطاقة)</h2></div>
+    <p class="small muted">المسار يستلم فلوس البطاقة، ويحوّل للسايق حصته بعد خصم 5%.</p>
+    <div class="card list">${rows.map((r) => `<div class="item"><div class="grow"><b>${esc(r.name)}</b><div class="small muted">صافي البطاقة ${fmt(r.card_net)} · محوّل ${fmt(r.paid_out)}</div></div>
+      <b class="num" style="color:${r.payout_due > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(r.payout_due)}</b>${r.payout_due > 0 ? `<button class="btn sm primary" data-payout="${r.id}" data-due="${r.payout_due}" data-name="${esc(r.name)}">حوّلت</button>` : ''}</div>`).join('') || '<p class="muted">ماكو سواق.</p>'}</div>
+    <div class="section-title"><h2>💵 عمولة الكاش</h2></div>
+    <p class="small muted">العمولة 5% من كل اشتراك كاش. السايق يسلمها للإدارة وتسجلها هنا.</p>
     <div class="card list">${rows.length ? rows.map((r) => `<div class="item"><div class="grow"><b>${esc(r.name)}</b><div class="small muted">الكل ${fmt(r.earned)} · مسدد ${fmt(r.settled)}</div></div>
       <b class="num" style="color:${r.due > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(r.due)}</b>${r.due > 0 ? `<button class="btn sm dark" data-settle="${r.id}" data-due="${r.due}" data-name="${esc(r.name)}">استلمت</button>` : ''}</div>`).join('') : '<p class="muted">ماكو سواق.</p>'}</div>
     <div class="section-title"><h2>العطل الرسمية</h2></div>
@@ -1200,6 +1308,10 @@ async function screenAdminMoney() {
   $$('[data-settle]').forEach((b) => (b.onclick = () => openModal(`<h2>استلام عمولة من ${esc(b.dataset.name)}</h2><label class="f">المبلغ<input type="number" id="am" value="${b.dataset.due}"></label>
     <div class="btns"><button class="btn ghost" data-close>رجوع</button><button class="btn dark" id="ok">سجّل</button></div>`, (m) => {
     $('#ok', m).onclick = (e) => act(e.target, async () => { await POST('/api/admin/commissions/settle', { driver_id: Number(b.dataset.settle), amount: Number($('#am', m).value) }); closeModal(); screenAdminMoney(); }, 'انسجل ✓');
+  })));
+  $$('[data-payout]').forEach((b) => (b.onclick = () => openModal(`<h2>تحويل لـ ${esc(b.dataset.name)}</h2><label class="f">المبلغ<input type="number" id="am" value="${b.dataset.due}"></label>
+    <div class="btns"><button class="btn ghost" data-close>رجوع</button><button class="btn primary" id="ok">سجّل التحويل</button></div>`, (m) => {
+    $('#ok', m).onclick = (e) => act(e.target, async () => { await POST('/api/admin/payouts', { driver_id: Number(b.dataset.payout), amount: Number($('#am', m).value) }); closeModal(); screenAdminMoney(); }, 'انسجل التحويل ✓');
   })));
   const hf = $('#hf');
   hf.onsubmit = (e) => { e.preventDefault(); act(hf.querySelector('button'), () => POST('/api/admin/holidays', { date: hf.date.value, title: hf.title.value }), 'انضافت').then(screenAdminMoney); };
@@ -1220,6 +1332,7 @@ async function screenNotifs() {
 async function screenAccount() {
   loading('حسابي');
   const me = await GET('/api/me'); S.user = me;
+  const cardsHtml = me.role === 'student' || me.role === 'parent' ? await cardsCard() : '';
   const meta = S.meta;
   let home = me.home_lat ? { lat: me.home_lat, lng: me.home_lng } : null;
   const dPhotos = {};
@@ -1229,6 +1342,7 @@ async function screenAccount() {
     ${me.role === 'student' ? `
       ${me.rider_type !== 'staff' ? `<div class="card stack"><h3>كود ربط ولي الأمر</h3><p class="small muted">انطي هذا الكود لأبوك أو أمك حتى يتابعون وصولك.</p><div class="code-box">${esc(me.link_code)}</div>
         ${me.parents.length ? `<div class="list">${me.parents.map((p) => `<div class="item"><div class="grow"><b>${esc(p.name)}</b> <span class="small muted num">${esc(p.phone)}</span></div><button class="btn sm danger" data-unlink="${p.id}">فك الربط</button></div>`).join('')}</div>` : ''}</div>` : ''}
+      ${cardsHtml}
       <button class="card row between" data-go="#/wallet" style="cursor:pointer;font-family:inherit;text-align:right;width:100%"><b>رصيد التعويض</b><span>${iqd(me.wallet)} ←</span></button>
       <form class="card form" id="pf"><h3>معلوماتي</h3>
         <label class="f">الجامعة<select name="university">${meta.universities.map((u) => `<option ${u.name === me.university ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
@@ -1246,6 +1360,7 @@ async function screenAccount() {
           ${[['id_photo', 'هوية جديدة'], ['face_photo', 'صورة جديدة'], ['car_photo', 'صورة سيارة جديدة']].map(([k, l]) => `<label class="photo-up"><span class="ph">📷</span><span class="grow small" id="lbl_${k}">${l}</span><input type="file" accept="image/*" data-dphoto="${k}"></label>`).join('')}
           <p class="small muted">أي تحديث يرجع الحساب لمراجعة الإدارة.</p>
           <button class="btn dark block">ارسل للمراجعة</button></form></details></div>` : ''}
+    ${me.role === 'parent' ? cardsHtml : ''}
     <form class="card form" id="pw"><h3>تغيير الرمز</h3><input type="password" name="old_password" placeholder="الرمز الحالي" required><input type="password" name="new_password" placeholder="الرمز الجديد" minlength="6" required><button class="btn block">غيّر</button></form>
     <button class="btn danger block" id="out">تسجيل خروج</button>
     <p class="small muted" style="text-align:center">المسار · نسخة تجريبية</p>`);
@@ -1253,6 +1368,7 @@ async function screenAccount() {
   $('#out').onclick = () => logout();
   const pw = $('#pw');
   pw.onsubmit = (e) => { e.preventDefault(); act(pw.querySelector('button'), async () => { await api('PUT', '/api/me', { old_password: pw.old_password.value, new_password: pw.new_password.value }); pw.reset(); }, 'تغيّر الرمز ✓'); };
+  if (cardsHtml) bindCards(screenAccount);
   if (me.role === 'student') {
     const picker = mapPicker($('#hmap'), home, (p) => (home = p));
     $('#myLoc').onclick = (e) => act(e.target, async () => { home = await getPos(); picker.set(home); });

@@ -359,6 +359,73 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
       check('البث المباشر (SSE) يوصل الإشعار فوراً', first.includes('hello') && got.includes('تجربة البث المباشر') === false ? got.includes('بلاغ جديد') : got.includes('event: notification'), got.slice(0, 200));
     }
 
+
+    // ── التسديد التلقائي بالبطاقة (ماستر) ──
+    NOW = '2026-12-15T05:00:00Z';
+    r = await reg({ role: 'student', name: 'علي بطاقة', phone: '07790000001', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
+    const E = r.data.token, idE = r.data.user.id;
+    r = await api.post('/api/payment-methods/demo', E, {});
+    check('إضافة بطاقة ماستر تجريبية', r.status === 201 && r.data.last4 === '4444' && r.data.brand === 'mastercard', r.data);
+    const cardE = r.data.id;
+    check('البطاقة تطلع بالقائمة (بدون رقم كامل)', (await api.get('/api/payment-methods', E)).data.methods.length === 1 && !JSON.stringify((await api.get('/api/payment-methods', E)).data).includes('demo_ok'));
+    r = await api.post('/api/subscriptions', E, { line_id: L4, plan: 'monthly', payment_method_id: cardE });
+    check('اشتراك شهري ويه تسديد تلقائي', r.status === 201 && r.data.auto_renew === 1 && r.data.status === 'pending', r.data);
+    const S_E = r.data.id;
+    check('بطاقة شخص ثاني مرفوضة', (await api.post('/api/subscriptions', C, { line_id: L4, plan: 'weekly', payment_method_id: cardE })).status === 400);
+    r = await api.post(`/api/subscriptions/${S_E}/accept`, D3);
+    check('موافقة السايق تسحب أول دفعة من البطاقة', r.data.payment && r.data.payment.ok && r.data.payment.amount === 100000, r.data);
+    check('الطالب يوصله إشعار السحب', (await notifs(E)).some((n) => n.title.includes('انسدد اشتراكك بالبطاقة')));
+    r = await api.get('/api/driver/earnings', D3);
+    check('السايق يشوف فلوس البطاقة عند المسار بعد 5%', r.data.card_net === 95000 && r.data.payout_due === 95000, r.data);
+    await api.post('/api/admin/payouts', AD, { driver_id: idD3, amount: 95000 });
+    check('تحويل الإدارة للسايق', (await api.get('/api/driver/earnings', D3)).data.payout_due === 0);
+    r = await api.get('/api/student/subscriptions', E);
+    const subE = r.data.find((x) => x.id === S_E);
+    check('الاشتراك يبين "يتجدد تلقائياً" والبطاقة', subE.paid === 1 && subE.autopay.enabled && subE.autopay.card.label.includes('4444') && subE.autopay.renews_on === '2027-01-13', subE.autopay);
+
+    NOW = '2027-01-13T06:00:00Z'; // آخر يوم بالاشتراك
+    r = await api.post('/api/admin/billing/run', AD);
+    check('التجديد الشهري التلقائي', r.data.renewed >= 1, r.data);
+    const renewedE = db.get('SELECT * FROM subscriptions WHERE renewed_from=?', [S_E]);
+    check('الفترة الجاية تبدي من بعد الانتهاء ومدفوعة', renewedE && renewedE.start_date === '2027-01-14' && renewedE.end_date === '2027-02-12' && renewedE.paid === 1 && renewedE.auto_renew === 1, renewedE);
+    check('ما يتجدد مرتين بنفس اليوم', (await api.post('/api/admin/billing/run', AD)).data.renewed === 0);
+    check('إشعار التجديد', (await notifs(E)).some((n) => n.title.includes('تجدد اشتراكك')));
+
+    r = await reg({ role: 'student', name: 'يومي بطاقة', phone: '07790000002', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
+    const F = r.data.token;
+    const cardF = (await api.post('/api/payment-methods/demo', F, {})).data.id;
+    r = await api.post('/api/subscriptions', F, { line_id: L4, plan: 'daily', is_alternate: true, payment_method_id: cardF });
+    check('اشتراك يومي بالبطاقة ينسحب فوراً', r.data.status === 'active' && db.get('SELECT paid FROM subscriptions WHERE id=?', [r.data.id]).paid === 1, r.data);
+    const S_F = r.data.id;
+    await api.post('/api/admin/billing/run', AD);
+    let nf = db.get('SELECT * FROM subscriptions WHERE renewed_from=?', [S_F]);
+    check('اليومي يتجدد لليوم الجاي (الخميس)', nf && nf.start_date === '2027-01-14' && nf.end_date === '2027-01-14' && nf.paid === 1, nf);
+    NOW = '2027-01-14T06:00:00Z';
+    await api.post('/api/admin/billing/run', AD);
+    nf = db.get('SELECT * FROM subscriptions WHERE renewed_from=?', [nf.id]);
+    check('اليومي يعبر الجمعة والسبت (الخط ما يشتغل) ويجدد للأحد', nf && nf.start_date === '2027-01-17', nf);
+
+    r = await reg({ role: 'student', name: 'بطاقة مرفوضة', phone: '07790000003', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
+    const G = r.data.token;
+    const cardG = (await api.post('/api/payment-methods/demo', G, { kind: 'decline' })).data.id;
+    r = await api.post('/api/subscriptions', G, { line_id: L4, plan: 'weekly', is_alternate: true, payment_method_id: cardG });
+    check('البطاقة المرفوضة: الاشتراك يبقى غير مدفوع', db.get('SELECT paid FROM subscriptions WHERE id=?', [r.data.id]).paid === 0);
+    check('إشعار فشل السحب', (await notifs(G)).some((n) => n.title.includes('ما گدرنا نسحب')));
+
+    // ولي الأمر يسدد اشتراك بنته ببطاقته
+    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'daily', is_alternate: true });
+    const S_A2 = r.data.id;
+    const cardP = (await api.post('/api/payment-methods/demo', P, {})).data.id;
+    r = await api.post(`/api/subscriptions/${S_A2}/autopay`, P, { payment_method_id: cardP });
+    check('ولي الأمر يفعّل التسديد التلقائي ببطاقته ويسدد', r.data.enabled && r.data.payment && r.data.payment.ok, r.data);
+    check('البنت تتبلغ إن أبوها فعّل التسديد', (await notifs(A)).some((n) => n.title.includes('ولي أمرك فعّل')));
+    check('ولي الأمر ما يكدر يستخدم بطاقة غيره', (await api.post(`/api/subscriptions/${S_A2}/autopay`, P, { payment_method_id: cardE })).status === 400);
+    check('إيقاف التسديد التلقائي', (await api.post(`/api/subscriptions/${S_A2}/autopay`, A, { enabled: false })).data.enabled === false);
+    r = await api.del(`/api/payment-methods/${cardE}`, E);
+    check('حذف البطاقة يوقف التجديد المربوط بيها', r.data.stopped >= 1 && db.get('SELECT auto_renew FROM subscriptions WHERE id=?', [renewedE.id]).auto_renew === 0, r.data);
+    r = await api.get('/api/admin/stats', AD);
+    check('الإدارة تشوف مدفوعات البطاقة', r.data.card_collected > 0, r.data);
+
     // ── انتهاء الاشتراك ──
     NOW = '2027-01-10T05:00:00Z';
     r = await api.get('/api/student/subscriptions', A);

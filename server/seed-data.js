@@ -24,6 +24,8 @@ function seedData(db, hashPassword, writeFile) {
   ).id;
   const parent = user('parent', 'علي حسن (أبو زهراء)', '07744444444');
   db.run('INSERT INTO parent_links (parent_id,student_id) VALUES (?,?)', [parent, st1]);
+  // بطاقة ماستر تجريبية لولي الأمر (حتى يجرب يسدد اشتراك بنته تلقائياً)
+  db.run("INSERT INTO payment_methods (user_id,provider,token,brand,last4,exp_month,exp_year) VALUES (?,'demo','demo_ok_seed_parent','mastercard','4444',12,2029)", [parent]);
 
   const drivers = [
     { name: 'أبو محمد', phone: '07801111111', gender: 'male', car: 'كيا بونگو', color: 'أبيض', plate: 'بغداد 12345 أ', seats: 11 },

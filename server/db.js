@@ -226,6 +226,25 @@ CREATE TABLE IF NOT EXISTS devices (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS payment_methods (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  token TEXT NOT NULL,
+  brand TEXT,
+  last4 TEXT,
+  exp_month INTEGER, exp_year INTEGER,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS driver_payouts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  driver_id INTEGER NOT NULL,
+  amount INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_otp_phone ON otp_codes(phone, purpose);
 CREATE INDEX IF NOT EXISTS idx_subs_line ON subscriptions(line_id, status);
 CREATE INDEX IF NOT EXISTS idx_subs_student ON subscriptions(student_id, status);
@@ -247,6 +266,15 @@ async function init() {
     "ALTER TABLE users ADD COLUMN rider_type TEXT NOT NULL DEFAULT 'student'",
     "ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE lines ADD COLUMN audience TEXT NOT NULL DEFAULT 'all'",
+    // التسديد التلقائي بالبطاقة
+    'ALTER TABLE subscriptions ADD COLUMN auto_renew INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE subscriptions ADD COLUMN payment_method_id INTEGER',
+    'ALTER TABLE subscriptions ADD COLUMN payer_id INTEGER',
+    'ALTER TABLE subscriptions ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE subscriptions ADD COLUMN last_bill_attempt TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN renewed INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE subscriptions ADD COLUMN renewed_from INTEGER',
+    'ALTER TABLE payments ADD COLUMN provider_ref TEXT',
   ];
   for (const m of MIGRATIONS) { try { db.exec(m); } catch (e) { /* العمود موجود */ } }
   saveNow();

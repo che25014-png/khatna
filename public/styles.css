@@ -238,3 +238,15 @@ input[type=tel], input[type=time], input[type=date], input[type=number] { direct
 #alertbar button { background: none; border: 0; color: #fff; font-size: 18px; cursor: pointer; padding: 0 4px; }
 @keyframes nudge { 0%, 100% { margin-top: 0; } 50% { margin-top: 6px; } }
 @media (prefers-reduced-motion: reduce) { #alertbar, #alertbar.urgent { transition: none; animation: none; } }
+
+/* أصناف الخطوط + التسديد التلقائي */
+.cats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cat { font-family: inherit; background: #fff; border: 1.5px solid var(--line); border-radius: var(--r); padding: 12px 8px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--ink); }
+.cat b { font-size: 17px; }
+.cat span { font-size: 13px; color: var(--muted); }
+.cat:active, .cat:hover { border-color: var(--ink); }
+.plans-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.autopay { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; border-radius: 8px; padding: 8px 10px; }
+.autopay.on { background: var(--green-bg); color: var(--green); }
+.autopay.off { background: var(--bg); }
+.autopay span { min-width: 0; }

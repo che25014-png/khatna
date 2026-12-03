@@ -146,6 +146,15 @@
     ticking = false;
   }
   setInterval(tick, 2500);
+  // التسديد التلقائي يشتغل حسب ساعة التجربة
+  let billing = false;
+  async function bill() {
+    if (!app || billing) return;
+    billing = true;
+    try { await app.runBilling({ headers: { 'x-test-now': clockISO() } }); } catch (e) { console.warn('billing', e); }
+    billing = false;
+  }
+  setInterval(bill, 3000);
 
   async function startDemoTrip() {
     await ready;
@@ -199,11 +208,14 @@
       <h3>الوقت <span class="small muted num">${clockText()}</span></h3>
       <div class="dp-grid three">
         <button class="btn sm" data-clock="07:00">7:00 الصبح</button><button class="btn sm" data-clock="07:55">7:55</button><button class="btn sm" data-clock="13:45">1:45 الظهر</button>
-        <button class="btn sm" data-add="30">+ نص ساعة</button><button class="btn sm" data-add="1440">+ يوم</button><button class="btn sm" data-dp="real">الوقت الحقيقي</button>
+        <button class="btn sm" data-add="30">+ نص ساعة</button><button class="btn sm" data-add="1440">+ يوم</button><button class="btn sm" data-add="10080">+ أسبوع</button>
+        <button class="btn sm" data-add="43200">+ شهر</button><button class="btn sm" data-dp="real">الوقت الحقيقي</button>
       </div>
       <p class="small muted">مثلاً: خلي الساعة 7:55 وادخل بحساب زهراء ودوس "الخط ما اجه" ← ينحسب تعويض وتطلع خطوط بديلة.</p>
       <details class="card tight"><summary><b>سيناريوهات تجربها</b></summary><ol class="small dp-steps">
         <li><b>التنبيهات:</b> ادخل زهراء وشغّل رحلة أبو محمد. راح يطلعلك تنبيه بصوت: "الخط طلع"، بعدين "الخط قريب منك"، "الخط وصل عندك"، و"وصلنا الجامعة". نفس التنبيهات توصل لأبو زهراء.</li>
+        <li><b>التسديد التلقائي:</b> زهراء ← حسابي ← أضف بطاقة ماستر تجريبية ← خطوطي ← فعّل التسديد التلقائي. بعدها دوس "+ شهر" وشوف الاشتراك يتجدد لحاله والإشعار يوصل. أبو زهراء عنده بطاقة جاهزة ويكدر يسدد عن بنته من "أولادي".</li>
+        <li><b>أصناف الخطوط والخط البديل:</b> بالرئيسية تحت "أصناف الخطوط" (شهري، أسبوعي، يومي)، وبرحلة اليوم زر "🔁 خط بديل لليوم".</li>
         <li><b>الدكاترة:</b> ادخل د. علي ← يطلعله خط التدريسيين، والطلاب ما يشوفونه.</li>
         <li><b>المطابقة الذكية:</b> ادخل مريم ← الرئيسية: الأفضل/الأقرب/الأرخص/المتوفر ← اشترك بخط البنات ← ادخل أم علي ووافق وسجّل الدفع.</li>
         <li><b>الخط ما اجه:</b> الوقت 7:55 ← زهراء ← الخط ما اجه ← خط بديل واحجز يومي.</li>
@@ -224,7 +236,7 @@
       const run = async (fn) => { b.disabled = true; try { const m = await fn(); if (m) flash(m); } catch (er) { flash(er.message, true); } b.disabled = false; };
       if (b.dataset.acc) return run(async () => { await loginAs(b.dataset.acc, b.dataset.pw); closePanel(); });
       if (b.dataset.clock) return run(async () => { setClockTo(b.dataset.clock); await refreshApp(); openPanel(); return 'الساعة صارت ' + b.dataset.clock; });
-      if (b.dataset.add) return run(async () => { setOffset(offset + Number(b.dataset.add) * 60000); await refreshApp(); openPanel(); return 'تقدم الوقت'; });
+      if (b.dataset.add) return run(async () => { setOffset(offset + Number(b.dataset.add) * 60000); await bill(); await refreshApp(); openPanel(); return 'تقدم الوقت'; });
       const a = b.dataset.dp;
       if (a === 'close') closePanel();
       if (a === 'real') return run(async () => { setOffset(0); await refreshApp(); openPanel(); return 'رجع الوقت الحقيقي'; });

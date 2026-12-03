@@ -88,6 +88,20 @@ def run():
         page.locator('[data-open]').first.click(); page.wait_for_selector('#lf'); page.wait_for_timeout(500)
         page.fill('input[name=price_monthly]', '95000'); page.click('#lf button[type=submit]'); wait_text('أضف خط جديد'); shot('53_new_line')
 
+        # أصناف الخطوط + التسديد التلقائي
+        acc('07711111111'); wait_text('أصناف الخطوط'); shot('55_home_categories')
+        if 'خط بديل لليوم' not in page.inner_text('#app'): errors.append('alternate button missing on home')
+        page.locator('[data-cat=daily]').click(); wait_text('دوّر على خط'); page.wait_for_timeout(600); shot('56_search_daily_cat')
+        page.click('[data-go="#/account"]'); wait_text('البطاقات'); page.click('#addCard'); page.wait_for_selector('#okc'); shot('57_add_card'); page.click('#okc'); page.wait_for_timeout(800)
+        if '4444' not in page.inner_text('#app'): errors.append('card not listed')
+        page.click('[data-go="#/s/subs"]'); wait_text('فعّل التسديد التلقائي'); page.locator('[data-autopay]').first.click(); page.wait_for_selector('#okap'); page.click('#okap'); page.wait_for_timeout(1000)
+        wait_text('يتجدد تلقائياً'); shot('58_autopay_on')
+        panel(); page.click('[data-add="43200"]'); page.wait_for_timeout(4500); page.click('[data-dp=close]')
+        page.click('#bellBtn'); page.wait_for_timeout(800); shot('59_renewed_notif')
+        if 'تجدد اشتراكك' not in page.inner_text('#app'): errors.append('no renewal notification: ' + page.inner_text('#app')[:300])
+        acc('07744444444'); wait_text('أولادي'); shot('59b_parent_autopay')
+        panel(); page.click('[data-dp=real]'); page.wait_for_timeout(600); page.click('[data-dp=close]')
+
         # تسجيل سايق جديد بالصور
         panel(); page.click('[data-dp=new]'); page.wait_for_selector('#f')
         page.click('[data-role=driver]'); page.wait_for_selector('[data-photo=id_photo]', state='attached')

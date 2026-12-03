@@ -15,6 +15,8 @@ const shim = (n) => path.join(__dirname, 'shims', n);
     define: {
       'process.env': JSON.stringify({ NODE_ENV: 'test', DATA_DIR: '/data', TZ_OFFSET_MIN: '180', DISABLE_RATE_LIMIT: '1' }),
       __dirname: '"/srv/server"',
+      // esbuild يحط production تلقائياً لما نصغّر الكود — لازم نثبّتها حتى تشتغل ساعة التجربة
+      'process.env.NODE_ENV': '"test"',
     },
     logLevel: 'warning',
   });
