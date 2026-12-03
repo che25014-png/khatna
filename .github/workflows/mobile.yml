@@ -58,7 +58,6 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      - uses: android-actions/setup-android@v3
       - name: بناء محتوى التطبيق
         run: |
           npm ci
