@@ -1,7 +1,5 @@
 node_modules/
 data/
 .env
-mobile/android/
-mobile/ios/
 mobile/node_modules/
 mobile/www/
