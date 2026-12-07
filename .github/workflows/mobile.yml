@@ -275,17 +275,9 @@ jobs:
           echo "✓ انرفع لـ App Store Connect — يطلع بـ TestFlight بعد المعالجة (10-30 دقيقة)"
 
   pwa:
-    name: نسخة الويب + صفحات الخصوصية
+    name: نسخة الويب + صفحات الخصوصية — بناء
     needs: test
     runs-on: ubuntu-latest
-    continue-on-error: true
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -296,5 +288,19 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/pwa
+
+  pwa-deploy:
+    name: نسخة الويب + صفحات الخصوصية — نشر
+    needs: pwa
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: انتظار تسجيل الملف
+        run: sleep 20
       - id: deploy
         uses: actions/deploy-pages@v4
