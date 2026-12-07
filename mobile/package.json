@@ -8,14 +8,14 @@
     "icons": "capacitor-assets generate --iconBackgroundColor #1b1b1b --iconBackgroundColorDark #1b1b1b --splashBackgroundColor #1b1b1b --splashBackgroundColorDark #1b1b1b"
   },
   "dependencies": {
-    "@capacitor/android": "8.3.8",
-    "@capacitor/core": "8.3.8",
-    "@capacitor/ios": "8.3.8",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
     "@capacitor/push-notifications": "8.1.3"
   },
   "devDependencies": {
     "@capacitor/assets": "3.0.5",
-    "@capacitor/cli": "8.3.8"
+    "@capacitor/cli": "8.6.3"
   },
   "engines": {
     "node": ">=22"
