@@ -29,4 +29,8 @@ const PLAN_DAYS = { monthly: 30, weekly: 7, daily: 1 };
 const PLAN_LABEL = { monthly: 'شهري', weekly: 'أسبوعي', daily: 'يومي' };
 const COMMISSION_RATE = 0.05; // نسبة المسار من كل اشتراك
 
-module.exports = { UNIVERSITIES, AREAS, PLAN_DAYS, PLAN_LABEL, COMMISSION_RATE };
+// صفحات سياسة الخصوصية والشروط وحذف الحساب (مطلوبة للمتاجر)
+const LEGAL_BASE = (typeof process !== 'undefined' && process.env && process.env.LEGAL_BASE_URL) || 'https://che25014-png.github.io/khatna';
+const LEGAL = { privacy_url: `${LEGAL_BASE}/privacy.html`, terms_url: `${LEGAL_BASE}/terms.html`, delete_url: `${LEGAL_BASE}/delete-account.html` };
+
+module.exports = { LEGAL, UNIVERSITIES, AREAS, PLAN_DAYS, PLAN_LABEL, COMMISSION_RATE };

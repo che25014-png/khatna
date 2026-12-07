@@ -46,7 +46,7 @@ def run():
         page.fill('input[name=name]', 'علي جديد'); page.fill('input[name=phone]', '07755555555'); page.fill('input[name=password]', '123456')
         page.click('[data-g=male]')
         page.select_option('select[name=university]', 'الجامعة التكنولوجية'); page.select_option('select[name=area]', 'الدورة')
-        page.click('#f button[type=submit]'); wait_text('خطوط مقترحة إلك'); shot('03_new_student_home')
+        page.check('input[name=agree]'); page.click('#f button[type=submit]'); wait_text('خطوط مقترحة إلك'); shot('03_new_student_home')
 
         # تسجيل سايق (يتأكد من شاشة الرفع)
         fresh('#/register'); page.wait_for_selector('#f')

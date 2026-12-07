@@ -5,7 +5,9 @@
 // والبوابة ترجعلنا "توكن" + آخر 4 أرقام بس. هذا اللي نخزنه ونسحب بيه.
 const crypto = require('crypto');
 
-const provider = () => process.env.PAYMENT_PROVIDER || 'demo';
+// بالإنتاج بدون بوابة مضبوطة: الدفع بالبطاقة مطفي (حتى ما تنقبل بطاقات تجريبية بالنسخة الحقيقية)
+const provider = () => process.env.PAYMENT_PROVIDER || (process.env.NODE_ENV === 'production' ? 'none' : 'demo');
+const enabled = () => provider() !== 'none';
 const isDemo = () => provider() === 'demo';
 
 function demoCard(kind) {
@@ -22,6 +24,7 @@ function demoCard(kind) {
 
 // يرجع { url } لصفحة البوابة حتى يضيف المستخدم بطاقته
 function createCardSession(userId, returnUrl) {
+  if (!enabled()) throw Object.assign(new Error('الدفع بالبطاقة مو متوفر حالياً — ادفع كاش للسايق'), { status: 503 });
   if (isDemo()) return { mode: 'demo' };
   const base = process.env.PAYMENT_CHECKOUT_URL;
   if (!base) throw Object.assign(new Error('بوابة الدفع مو مضبوطة بعد'), { status: 503 });
@@ -60,4 +63,4 @@ async function charge(method, amount, reference) {
   }
 }
 
-module.exports = { provider, isDemo, demoCard, createCardSession, verifyWebhook, charge };
+module.exports = { provider, enabled, isDemo, demoCard, createCardSession, verifyWebhook, charge };

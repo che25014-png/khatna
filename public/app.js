@@ -3,6 +3,7 @@
 
 // ───────────── الحالة والأدوات ─────────────
 const DEMO = window.ALMASAR_DEMO || null; // نسخة التجربة بالمتصفح
+const API_BASE = (window.ALMASAR_API || '').replace(/\/$/, ''); // بتطبيق الموبايل: رابط السيرفر
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ممنوع */ } },
@@ -24,16 +25,19 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const GENDER_POLICY = { mixed: 'مختلط', female: 'بنات فقط', male: 'ولد فقط' };
 const AUDIENCE = { all: 'طلاب وتدريسيين', students: 'طلاب فقط', staff: 'تدريسيين فقط' };
 const isRider = (r) => r === 'student' || r === 'staff';
-const imgUrl = (u) => (!u ? '' : DEMO ? DEMO.img(u) : `${u}?t=${encodeURIComponent(S.token)}`);
+const imgUrl = (u) => (!u ? '' : DEMO ? DEMO.img(u) : `${API_BASE}${u}?t=${encodeURIComponent(S.token)}`);
 const firstName = (n) => { const w = String(n || '').split(' '); return ['أبو', 'أم', 'د.', 'دكتور', 'م.'].includes(w[0]) && w[1] ? `${w[0]} ${w[1]}` : w[0]; };
 const curHash = () => (DEMO ? S.route : location.hash) || '';
 
 async function api(method, url, body) {
-  const res = await fetch(url, {
+  let res;
+  try {
+    res = await fetch(API_BASE + url, {
     method,
     headers: { 'content-type': 'application/json', ...(S.token ? { authorization: `Bearer ${S.token}` } : {}) },
     body: body ? JSON.stringify(body) : undefined,
-  });
+    });
+  } catch (e) { throw new Error('ماكو اتصال بالإنترنت — تأكد من الشبكة وحاول مرة ثانية'); }
   let data = null;
   try { data = await res.json(); } catch (e) { /* فارغ */ }
   if (res.status === 401 && S.token && !url.includes('/auth/')) { logout(true); throw new Error('انتهت الجلسة'); }
@@ -206,7 +210,7 @@ function showAlert(n, count = 1) {
 function startStream() {
   if (DEMO || !window.EventSource || !S.token || S.es) return;
   try {
-    S.es = new EventSource(`/api/stream?t=${encodeURIComponent(S.token)}`);
+    S.es = new EventSource(`${API_BASE}/api/stream?t=${encodeURIComponent(S.token)}`);
     S.es.addEventListener('notification', (e) => {
       const n = JSON.parse(e.data);
       S.unread++; setBadge();
@@ -215,7 +219,25 @@ function startStream() {
     S.es.onerror = () => { /* المتصفح يعيد الاتصال تلقائياً */ };
   } catch (e) { S.es = null; }
 }
-function stopStream() { if (S.es) { S.es.close(); S.es = null; } S.lastNotif = null; }
+// إشعارات الموبايل (Firebase) — بتطبيق الأندرويد لما تكون مفعلة بالبناء
+let pushDone = false;
+async function setupPush() {
+  const C = window.Capacitor;
+  if (pushDone || DEMO || !window.ALMASAR_PUSH || !C || !C.isNativePlatform || !C.isNativePlatform()) return;
+  const P = C.Plugins && C.Plugins.PushNotifications;
+  if (!P || C.getPlatform() !== 'android') return;
+  pushDone = true;
+  try {
+    let perm = await P.checkPermissions();
+    if (perm.receive === 'prompt') perm = await P.requestPermissions();
+    if (perm.receive !== 'granted') return;
+    await P.createChannel({ id: 'trips', name: 'تنبيهات الرحلة', importance: 5, sound: 'default', vibration: true }).catch(() => {});
+    P.addListener('registration', (t) => { if (S.token) POST('/api/devices', { token: t.value, platform: C.getPlatform() }).catch(() => {}); });
+    P.addListener('pushNotificationActionPerformed', (a) => { const k = a.notification && a.notification.data && a.notification.data.kind; if (k) openKind(k); });
+    await P.register();
+  } catch (e) { pushDone = false; }
+}
+function stopStream() { if (S.es) { S.es.close(); S.es = null; } S.lastNotif = null; const bar = $('#alertbar'); if (bar) bar.className = ''; }
 function openKind(kind) {
   const [k, a, b] = String(kind || '').split(':');
   const role = S.user && S.user.role;
@@ -243,7 +265,7 @@ function makeMap(el, center = BAGHDAD, zoom = 12) {
   if (!window.L) { el.innerHTML = '<div class="map-fallback">الخريطة تحتاج إنترنت حتى تنفتح</div>'; return null; }
   const m = L.map(el, { zoomControl: false, attributionControl: true, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false }).setView(center, zoom);
   if (DEMO) DEMO.basemap(m, L);
-  else L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+  else L.tileLayer(window.ALMASAR_TILES || 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: window.ALMASAR_TILES_ATTR || '© OpenStreetMap' }).addTo(m);
   L.control.zoom({ position: 'topleft' }).addTo(m);
   S.maps.push(m);
   setTimeout(() => { if (S.maps.includes(m)) m.invalidateSize(); }, 60);
@@ -402,6 +424,7 @@ function screenRegister() {
           <p class="small muted">التوثيق: هاي الصور تشوفها الإدارة بس. صورتك وصورة السيارة تبين للطلاب حتى يعرفونك.</p>
           ${[['id_photo', '🪪', 'صورة الهوية الوطنية'], ['face_photo', '🙂', 'صورتك الشخصية'], ['car_photo', '🚐', 'صورة السيارة']]
             .map(([k, ic, l]) => `<label class="photo-up">${st.photos[k] ? `<img src="${st.photos[k]}" alt="">` : `<span class="ph">${ic}</span>`}<span class="grow"><b>${l}</b><br><span class="small muted">${st.photos[k] ? 'تم ✓ — اضغط للتغيير' : 'اضغط حتى ترفع'}</span></span><input type="file" accept="image/*" data-photo="${k}"></label>`).join('')}` : ''}
+        <label class="check small"><input type="checkbox" name="agree" required> أوافق على <a href="${esc(S.meta.legal.terms_url)}" target="_blank" rel="noopener">الشروط</a> و<a href="${esc(S.meta.legal.privacy_url)}" target="_blank" rel="noopener">سياسة الخصوصية</a></label>
         <button class="btn primary block" type="submit">إنشاء الحساب</button>
       </form>`, { back: '#/login', noTabs: true });
     const f = $('#f');
@@ -517,6 +540,7 @@ async function autopaySheet(sub, after) {
 }
 function autopayLine(s) {
   const a = s.autopay || {};
+  if (S.meta && S.meta.payments === false && !a.enabled) return '';
   if (!['active', 'pending', 'waitlist'].includes(s.status)) return '';
   if (!a.enabled) return `<div class="autopay off"><span>💵 الدفع كاش للسايق</span><button class="btn sm" data-autopay="${s.id}">💳 فعّل التسديد التلقائي</button></div>`;
   return `<div class="autopay on"><span>🔁 ${a.renews_on ? `يتجدد تلقائياً بـ <b class="num">${a.renews_on}</b>` : 'التسديد التلقائي شغال'} — ${esc(a.card ? a.card.label : '')}${a.payer && a.payer.role === 'parent' ? ` (يدفع ${esc(a.payer.name)})` : ''}${a.fail_count ? ` <span class="tag red">انرفضت ${a.fail_count}</span>` : ''}</span><button class="btn sm ghost" data-autopay-off="${s.id}">وقّف</button></div>`;
@@ -528,6 +552,7 @@ function bindAutopay(subs, after) {
   }));
 }
 async function cardsCard() {
+  if (S.meta && S.meta.payments === false) return '';
   const pm = await GET('/api/payment-methods').catch(() => ({ methods: [] }));
   return `<div class="card stack" id="cardsBox"><div class="row between"><h3>💳 البطاقات (التسديد التلقائي)</h3><button class="btn sm dark" id="addCard">+ أضف</button></div>
     ${pm.methods.length ? `<div class="list">${pm.methods.map((c) => `<div class="item"><div class="grow"><b>${esc(c.label)}</b> <span class="small muted num">${esc(c.exp)}</span></div><button class="btn sm danger" data-delcard="${c.id}">احذف</button></div>`).join('')}</div>`
@@ -735,7 +760,7 @@ async function screenLine(id) {
       <div class="stack" id="plans">${l.plans.map((p) => `<label class="card tight row between" style="cursor:pointer"><span class="row"><input type="radio" name="plan" value="${p.plan}" ${p.plan === plan ? 'checked' : ''} style="width:20px;height:20px"> <b>${p.label}</b></span><span class="price">${iqd(p.price)}</span></label>`).join('')}</div>
       <label class="f">يبدي من<input type="date" id="start" value="${S.meta.today}" min="${S.meta.today}"></label>
       <div class="f"><span class="small" style="font-weight:500">طريقة الدفع</span>
-        <div class="seg" id="paySeg"><button type="button" data-pay="cash" class="on">💵 كاش للسايق</button><button type="button" data-pay="card">💳 بطاقة — تسديد تلقائي</button></div></div>
+        ${S.meta.payments === false ? '<p class="small">💵 كاش للسايق</p>' : '<div class="seg" id="paySeg"><button type="button" data-pay="cash" class="on">💵 كاش للسايق</button><button type="button" data-pay="card">💳 بطاقة — تسديد تلقائي</button></div>'}</div>
       <div id="cardBox" class="stack" hidden></div>
       <button class="btn primary block" id="sub">${l.seats_left ? 'اشترك' : 'سجّلني بقائمة الانتظار'}</button>
       <p class="small muted" id="payNote">السايق يوافق على طلبك، والدفع كاش للسايق. إذا عندك رصيد تعويض ينخصم تلقائياً.</p>
@@ -1363,7 +1388,22 @@ async function screenAccount() {
     ${me.role === 'parent' ? cardsHtml : ''}
     <form class="card form" id="pw"><h3>تغيير الرمز</h3><input type="password" name="old_password" placeholder="الرمز الحالي" required><input type="password" name="new_password" placeholder="الرمز الجديد" minlength="6" required><button class="btn block">غيّر</button></form>
     <button class="btn danger block" id="out">تسجيل خروج</button>
-    <p class="small muted" style="text-align:center">المسار · نسخة تجريبية</p>`);
+    <div class="row wrap small" style="justify-content:center;gap:14px">
+      <a href="${esc(S.meta.legal.privacy_url)}" target="_blank" rel="noopener">سياسة الخصوصية</a>
+      <a href="${esc(S.meta.legal.terms_url)}" target="_blank" rel="noopener">الشروط</a>
+      <button class="linkish" id="report">تواصل ويانه</button>
+    </div>
+    ${me.role !== 'admin' ? '<button class="btn ghost block small" id="delAcc" style="color:var(--red)">حذف حسابي نهائياً</button>' : ''}
+    <p class="small muted" style="text-align:center">المسار${DEMO ? ' · نسخة تجربة' : ''}</p>`);
+  $('#report').onclick = () => reportSheet(null);
+  const da = $('#delAcc');
+  if (da) da.onclick = () => openModal(`<h2>حذف الحساب</h2>
+    <p>راح ينحذف حسابك ومعلوماتك: الاسم، والرقم، والموقع، والبطاقات${me.role === 'driver' ? '، وصور التوثيق، وخطوطك' : ''}، وتنلغي اشتراكاتك. ما تكدر ترجعه.</p>
+    <p class="small muted">سجلات الدفع تبقى بدون اسمك لأغراض المحاسبة.</p>
+    <label class="f">اكتب رمزك حتى نتأكد<input type="password" id="dp" autocomplete="current-password"></label>
+    <div class="btns"><button class="btn ghost" data-close>رجوع</button><button class="btn danger fill" id="ok">احذف نهائياً</button></div>`, (m) => {
+    $('#ok', m).onclick = (e) => act(e.target, async () => { await api('DELETE', '/api/me', { password: $('#dp', m).value }); closeModal(); logout(true); toast('انحذف حسابك'); });
+  });
   $$('[data-go]').forEach((b) => (b.onclick = () => go(b.dataset.go)));
   $('#out').onclick = () => logout();
   const pw = $('#pw');
@@ -1423,7 +1463,7 @@ async function render() {
     if (!m) continue;
     if (role && role !== 'any' && S.user.role !== role) return go(homeOf(S.user.role));
     try { await fn(m); } catch (e) { shell('خطأ', `<div class="card bad stack"><b>${esc(e.message)}</b><button class="btn" id="retry">حاول مرة ثانية</button></div>`, { back: true }); const r = $('#retry'); if (r) r.onclick = render; }
-    if (S.user) { refreshUnread(); startStream(); }
+    if (S.user) { refreshUnread(); startStream(); setupPush(); }
     return;
   }
   go(S.user ? homeOf(S.user.role) : '#/login');

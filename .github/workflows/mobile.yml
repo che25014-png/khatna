@@ -1,16 +1,17 @@
-# يبني تطبيق الأندرويد (APK) والآيفون، وينشر نسخة الويب (PWA)، تلقائياً بكل push على main
+# يبني ويختبر كلشي تلقائياً بكل push على main:
+#   - اختبارات الباك إند
+#   - APK أندرويد (نسخة العرض) للتجربة والمشاركة
+#   - نسخة الويب (PWA) + صفحات الخصوصية والشروط وحذف الحساب على GitHub Pages
+#   - نسخة الآيفون للمحاكي
+# ونسخ المتاجر (تشتغل بس لما تحط الأسرار، شوف docs/STORE.md):
+#   - Google Play: ملف AAB موقّع (نسخة حقيقية مربوطة بالسيرفر)
+#   - App Store: يرفع لـ TestFlight مباشرة
 name: تطبيقات المسار
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "demo = نسخة العرض بدون إنترنت | live = يفتح السيرفر الحقيقي (حط APP_URL بمتغيرات المستودع)"
-        default: demo
-        type: choice
-        options: [demo, live]
 
 permissions:
   contents: write
@@ -20,10 +21,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MODE: ${{ inputs.mode || 'demo' }}
-  APP_URL: ${{ vars.APP_URL }}
   APP_VERSION_CODE: ${{ github.run_number }}
   APP_VERSION_NAME: 1.0.${{ github.run_number }}
+  ALMASAR_API: ${{ vars.ALMASAR_API }}
+  TILE_URL: ${{ vars.TILE_URL }}
+  TILE_ATTR: ${{ vars.TILE_ATTR }}
+  SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
 
 jobs:
   test:
@@ -39,11 +42,9 @@ jobs:
       - run: npm test
 
   android:
-    name: أندرويد (APK)
+    name: أندرويد — APK للتجربة
     needs: test
     runs-on: ubuntu-latest
-    env:
-      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -58,37 +59,24 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      - name: بناء محتوى التطبيق
+      - name: بناء محتوى التطبيق (نسخة العرض)
         run: |
           npm ci
           npm run build:demo
           cd mobile
           npm ci
-          node prepare.js "$MODE"
+          node prepare.js demo
           npx cap sync android
-      - name: بناء APK للتجربة
+      - name: بناء APK
         working-directory: mobile/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/almasar-android.apk"
-      - name: نسخة المتجر الموقّعة (إذا موجودة الأسرار)
-        if: ${{ env.HAS_KEYSTORE == 'true' }}
-        working-directory: mobile/android
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
-          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
-          ./gradlew bundleRelease assembleRelease --no-daemon
-          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/almasar-play-store.aab"
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/almasar-android-release.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: almasar-android
-          path: almasar-*.a*
+          name: almasar-android-demo
+          path: almasar-android.apk
       - name: نشر بصفحة التحميل (Releases)
         uses: softprops/action-gh-release@v2
         with:
@@ -97,16 +85,96 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            نسخة رقم ${{ github.run_number }} (${{ env.MODE }}).
-            نزّل almasar-android.apk على موبايل أندرويد ونصّبه (اسمح بالتثبيت من مصادر غير معروفة).
-          files: almasar-*.a*
+            نسخة رقم ${{ github.run_number }} — نسخة العرض (بيانات تجريبية).
+            نزّل almasar-android.apk على موبايل أندرويد ونصّبه.
+          files: almasar-android.apk
+
+  android-store:
+    name: Google Play — AAB موقّع
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+      HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+    steps:
+      - name: فحص المتطلبات
+        id: req
+        run: |
+          if [ "$HAS_KEYSTORE" != "true" ] || [ -z "$ALMASAR_API" ]; then
+            echo "::notice::نسخة Google Play تحتاج سر ANDROID_KEYSTORE_BASE64 ومتغير ALMASAR_API (شوف docs/STORE.md)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.req.outputs.ready == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.req.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        if: steps.req.outputs.ready == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: تجهيز النسخة الحقيقية
+        if: steps.req.outputs.ready == 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          npm ci
+          cd mobile
+          npm ci
+          if [ "$HAS_FIREBASE" = "true" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            export ENABLE_PUSH=1
+          fi
+          node prepare.js live
+          npx cap sync android
+      - name: بناء AAB موقّع
+        if: steps.req.outputs.ready == 'true'
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/upload.jks"
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon --stacktrace
+          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/almasar-play-store.aab"
+          rm -f "$RUNNER_TEMP/upload.jks"
+      - uses: actions/upload-artifact@v4
+        if: steps.req.outputs.ready == 'true'
+        with:
+          name: almasar-play-store
+          path: almasar-play-store.aab
+      - name: رفع لـ Google Play (المسار الداخلي)
+        if: steps.req.outputs.ready == 'true' && env.HAS_PLAY == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: iq.almasar.app
+          releaseFiles: almasar-play-store.aab
+          track: internal
+          status: completed
 
   ios:
-    name: آيفون (محاكي)
+    name: آيفون — بناء للمحاكي
     needs: test
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -120,12 +188,13 @@ jobs:
           npm run build:demo
           cd mobile
           npm ci
-          node prepare.js "$MODE"
+          node prepare.js demo
           npx cap sync ios
       - name: بناء للمحاكي (بدون توقيع)
         working-directory: mobile/ios/App
         run: |
-          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
+          xcodebuild -version
+          xcodebuild -project App.xcodeproj -scheme App -configuration Debug \
             -sdk iphonesimulator -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           cd build/Build/Products/Debug-iphonesimulator
           zip -qry "$GITHUB_WORKSPACE/almasar-ios-simulator.zip" App.app
@@ -134,11 +203,82 @@ jobs:
           name: almasar-ios-simulator
           path: almasar-ios-simulator.zip
 
+  ios-store:
+    name: App Store — رفع لـ TestFlight
+    needs: test
+    runs-on: macos-15
+    env:
+      HAS_ASC: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - name: فحص المتطلبات
+        id: req
+        run: |
+          if [ "$HAS_ASC" != "true" ] || [ -z "$ALMASAR_API" ]; then
+            echo "::notice::نسخة App Store تحتاج أسرار ASC_KEY_P8 و ASC_KEY_ID و ASC_ISSUER_ID و APPLE_TEAM_ID ومتغير ALMASAR_API (شوف docs/STORE.md)"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.req.outputs.ready == 'true'
+      - uses: maxim-lobanov/setup-xcode@v1
+        if: steps.req.outputs.ready == 'true'
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-node@v4
+        if: steps.req.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - name: تجهيز النسخة الحقيقية
+        if: steps.req.outputs.ready == 'true'
+        run: |
+          npm ci
+          cd mobile
+          npm ci
+          node prepare.js live
+          npx cap sync ios
+      - name: أرشفة وتوقيع ورفع لـ App Store Connect
+        if: steps.req.outputs.ready == 'true'
+        working-directory: mobile/ios/App
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          KEY="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$APP_VERSION_CODE" MARKETING_VERSION="$APP_VERSION_NAME" \
+            "${AUTH[@]}" archive
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}"
+          rm -f "$KEY"
+          echo "✓ انرفع لـ App Store Connect — يطلع بـ TestFlight بعد المعالجة (10-30 دقيقة)"
+
   pwa:
-    name: نسخة الويب (تنزل على الآيفون والأندرويد من المتصفح)
+    name: نسخة الويب + صفحات الخصوصية
     needs: test
     runs-on: ubuntu-latest
-    continue-on-error: true # تحتاج تفعيل GitHub Pages مرة وحدة
+    continue-on-error: true
     permissions:
       contents: read
       pages: write

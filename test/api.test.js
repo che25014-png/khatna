@@ -1,5 +1,6 @@
 // اختبار شامل للباك إند: يشغل سيرفر على قاعدة بيانات مؤقتة ويجرب كل الميزات
 process.env.NODE_ENV = 'test';
+process.env.DISABLE_RATE_LIMIT = '1'; // نفحص التحديد بقسم خاص تحت
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
@@ -425,6 +426,49 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('حذف البطاقة يوقف التجديد المربوط بيها', r.data.stopped >= 1 && db.get('SELECT auto_renew FROM subscriptions WHERE id=?', [renewedE.id]).auto_renew === 0, r.data);
     r = await api.get('/api/admin/stats', AD);
     check('الإدارة تشوف مدفوعات البطاقة', r.data.card_collected > 0, r.data);
+
+
+    // ── حذف الحساب ──
+    r = await reg({ role: 'student', name: 'حذف تجربة', phone: '07790000099', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
+    const DEL = r.data.token, idDEL = r.data.user.id;
+    await api.post('/api/payment-methods/demo', DEL, {});
+    await api.post('/api/subscriptions', DEL, { line_id: L4, plan: 'daily', is_alternate: true });
+    check('حذف الحساب يحتاج الرمز', (await api.del('/api/me', DEL)).status === 400);
+    r = await call('DELETE', '/api/me', DEL, { password: '123456' });
+    check('حذف الحساب', r.status === 200, r.data);
+    check('بعد الحذف الجلسة تنتهي', (await api.get('/api/me', DEL)).status === 401);
+    check('الرقم يتحرر ويكدر يسجل من جديد', (await reg({ role: 'student', name: 'رجع', phone: '07790000099', gender: 'male' })).status === 201);
+    const delRow = db.get('SELECT name, phone, home_lat FROM users WHERE id=?', [idDEL]);
+    check('البيانات الشخصية انمسحت', delRow.name === 'حساب محذوف' && delRow.phone.startsWith('deleted-') && delRow.home_lat === null, delRow);
+    check('اشتراكاته انلغت والبطاقة انحذفت', db.get("SELECT COUNT(*) AS c FROM subscriptions WHERE student_id=? AND status='active'", [idDEL]).c === 0 && db.get('SELECT COUNT(*) AS c FROM payment_methods WHERE user_id=? AND active=1', [idDEL]).c === 0);
+    check('حساب الإدارة ما ينحذف', (await call('DELETE', '/api/me', AD, { password: 'admin123' })).status === 400);
+    // السايق الموقوف يختفي من البحث
+    await api.post(`/api/admin/users/${idD3}/block`, AD, { blocked: true });
+    check('خطوط السايق الموقوف ما تطلع بالبحث', !(await api.get('/api/student/match?university=all', A)).data.best.some((x) => x.driver.id === idD3));
+    await api.post(`/api/admin/users/${idD3}/block`, AD, { blocked: false });
+
+
+    // ── تحديد عدد الطلبات ──
+    process.env.DISABLE_RATE_LIMIT = '0';
+    let limited = false;
+    for (let i = 0; i < 25 && !limited; i++) limited = (await api.post('/api/parent/link', P, { code: 'ZZZZZZ' })).status === 429;
+    check('تحديد المحاولات يوقف تخمين كود ولي الأمر', limited);
+    process.env.DISABLE_RATE_LIMIT = '1';
+
+
+    // ── CORS لتطبيق الموبايل ──
+    {
+      const pre = await fetch(BASE + '/api/me', { method: 'OPTIONS', headers: { origin: 'https://localhost', 'access-control-request-method': 'GET' } });
+      check('طلب CORS من التطبيق مسموح', pre.status === 204 && pre.headers.get('access-control-allow-origin') === 'https://localhost');
+      const bad = await fetch(BASE + '/api/meta', { headers: { origin: 'https://evil.example' } });
+      check('موقع غريب ما ياخذ إذن CORS', !bad.headers.get('access-control-allow-origin'));
+    }
+
+
+    // ── بالإنتاج بدون بوابة: الدفع بالبطاقة مطفي ──
+    process.env.NODE_ENV = 'production';
+    check('بالإنتاج البطاقات التجريبية مقفولة', (await api.post('/api/payment-methods/demo', A, {})).status === 404 && (await api.post('/api/payment-methods/session', A)).status === 503);
+    process.env.NODE_ENV = 'test';
 
     // ── انتهاء الاشتراك ──
     NOW = '2027-01-10T05:00:00Z';

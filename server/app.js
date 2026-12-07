@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const db = require('./db');
 const geo = require('./geo');
-const { UNIVERSITIES, AREAS, PLAN_DAYS, PLAN_LABEL, COMMISSION_RATE } = require('./constants');
+const { UNIVERSITIES, AREAS, PLAN_DAYS, PLAN_LABEL, COMMISSION_RATE, LEGAL } = require('./constants');
 const push = require('./push');
 const otp = require('./otp');
 const gateway = require('./gateway');
@@ -170,7 +170,7 @@ function lineView(line, req, extra = {}) {
 // المطابقة الذكية (السمارت ماتج): نحسب نقاط لكل خط حسب قربه، وقته، سعره، تقييمه، والمقاعد
 function smartMatch({ lat, lng, university, time, plan, gender, riderType, date }, req) {
   const lines = db.all(
-    "SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id WHERE l.active=1 AND d.status='approved'"
+    "SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id JOIN users du ON du.id=l.driver_id WHERE l.active=1 AND d.status='approved' AND du.blocked=0"
   );
   const me = { lat, lng };
   const wantMin = geo.timeToMin(time);
@@ -479,7 +479,28 @@ function createApp() {
   app.disable('x-powered-by');
   app.set('trust proxy', Number(process.env.TRUST_PROXY || 1)); // ورا nginx/Cloudflare
   app.use(express.json({ limit: '12mb', verify: (req, res, buf) => { if (req.originalUrl === '/api/payments/webhook') req.rawBody = buf.toString('utf8'); } }));
-  app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
+  // CORS لتطبيق الموبايل (المحتوى داخل التطبيق والـ API على السيرفر)
+  const corsOrigins = (process.env.CORS_ORIGINS || 'capacitor://localhost,https://localhost,http://localhost,ionic://localhost').split(',').map((x) => x.trim()).filter(Boolean);
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers && req.headers.origin;
+    if (origin && corsOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') return res.status(204).send('');
+    next();
+  });
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    if (req.headers && req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    next();
+  });
   app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
   // مكتبة الخريطة من السيرفر نفسه (أسرع وتشتغل حتى لو CDN محجوب)
   try { app.use('/vendor/leaflet', express.static(path.join(path.dirname(require.resolve('leaflet/package.json')), 'dist'), { maxAge: '7d' })); } catch (e) { /* نسخة المتصفح */ }
@@ -526,7 +547,7 @@ function createApp() {
     return out;
   };
 
-  app.get('/api/meta', (req, res) => res.json({ universities: UNIVERSITIES, areas: AREAS, plans: PLAN_LABEL, audiences: AUDIENCE_LABEL, commission_rate: COMMISSION_RATE, today: todayStr(req), otp: otp.enabled(), require_otp: otp.required() }));
+  app.get('/api/meta', (req, res) => res.json({ universities: UNIVERSITIES, areas: AREAS, plans: PLAN_LABEL, audiences: AUDIENCE_LABEL, commission_rate: COMMISSION_RATE, today: todayStr(req), otp: otp.enabled(), require_otp: otp.required(), legal: LEGAL, support_email: process.env.SUPPORT_EMAIL || '', payments: gateway.enabled() }));
   app.get('/api/health', (req, res) => { db.get('SELECT 1 AS x'); res.json({ ok: true, time: new Date().toISOString() }); });
 
   // ── الحسابات ──
@@ -664,6 +685,47 @@ function createApp() {
     res.json(meView(db.get('SELECT * FROM users WHERE id=?', [u.id])));
   }));
 
+  // حذف الحساب نهائياً (شرط Google Play و App Store)
+  // نحذف البيانات الشخصية ونلغي الاشتراكات. سجلات الدفع تبقى بدون اسم أو رقم لأغراض المحاسبة.
+  app.delete('/api/me', auth(), rateLimit('delete', 10, 10 * 60000), wrap((req, res) => {
+    const u = req.user;
+    if (u.role === 'admin') fail(400, 'حساب الإدارة ما ينحذف من هنا');
+    if (!checkPassword(req.body?.password || '', u.pass_hash)) fail(400, 'الرمز غلط');
+    const t = todayStr(req);
+    db.tx(() => {
+      // اشتراكاته كراكب
+      for (const s of db.all("SELECT s.*, l.driver_id, l.title FROM subscriptions s JOIN lines l ON l.id=s.line_id WHERE s.student_id=? AND s.status IN ('active','pending','waitlist')", [u.id])) {
+        db.run("UPDATE subscriptions SET status='cancelled', auto_renew=0 WHERE id=?", [s.id]);
+        notify(s.driver_id, 'راكب حذف حسابه', s.title, 'sub');
+      }
+      // خطوطه كسايق
+      if (u.role === 'driver') {
+        for (const l of db.all('SELECT * FROM lines WHERE driver_id=? AND active=1', [u.id])) {
+          db.run('UPDATE lines SET active=0 WHERE id=?', [l.id]);
+          for (const s of db.all("SELECT * FROM subscriptions WHERE line_id=? AND status IN ('active','pending','waitlist')", [l.id])) {
+            db.run("UPDATE subscriptions SET status='cancelled', auto_renew=0 WHERE id=?", [s.id]);
+            notify(s.student_id, 'السايق سكّر الخط', `${l.title} — دوّر على خط بديل من صفحة البحث`, 'line_closed');
+          }
+        }
+        const d = db.get('SELECT * FROM drivers WHERE user_id=?', [u.id]);
+        for (const k of ['id_photo', 'face_photo', 'car_photo']) {
+          if (d && d[k]) { try { const fp = path.join(UPLOAD_DIR, path.basename(d[k])); if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch (e) { /* ignore */ } }
+        }
+        db.run("UPDATE drivers SET id_photo=NULL, face_photo=NULL, car_photo=NULL, plate=NULL, status='rejected', reject_reason='حساب محذوف' WHERE user_id=?", [u.id]);
+      }
+      db.run('UPDATE payment_methods SET active=0, token=? WHERE user_id=?', ['deleted', u.id]);
+      db.run("UPDATE line_requests SET status='closed' WHERE student_id=?", [u.id]);
+      db.run('DELETE FROM parent_links WHERE parent_id=? OR student_id=?', [u.id, u.id]);
+      db.run('DELETE FROM devices WHERE user_id=?', [u.id]);
+      db.run('DELETE FROM notifications WHERE user_id=?', [u.id]);
+      db.run('DELETE FROM otp_codes WHERE phone=?', [u.phone]);
+      db.run('DELETE FROM sessions WHERE user_id=?', [u.id]);
+      db.run(`UPDATE users SET name='حساب محذوف', phone=?, pass_hash=?, university=NULL, area=NULL, home_lat=NULL, home_lng=NULL,
+        live_lat=NULL, live_lng=NULL, live_at=NULL, link_code=NULL, blocked=1 WHERE id=?`, [`deleted-${u.id}-${Date.now()}`, hashPassword(crypto.randomBytes(16).toString('hex')), u.id]);
+    });
+    res.json({ ok: true, deleted_at: t });
+  }));
+
   // الصور — صورة الهوية للإدارة وصاحبها بس، صورة السايق والسيارة لأي مستخدم مسجل
   app.get('/api/files/:kind/:uid', auth(), wrap((req, res) => {
     const { kind } = req.params; const uid = Number(req.params.uid);
@@ -785,7 +847,7 @@ function createApp() {
     const t = todayStr(req);
     const lines = db.all('SELECT * FROM lines WHERE driver_id=? AND active=1 ORDER BY id DESC', [req.user.id]);
     res.json(lines.map((l) => lineView(l, req, {
-      members: db.all("SELECT s.id,s.plan,s.price,s.commission,s.start_date,s.end_date,s.paid,s.status,s.is_alternate,s.auto_renew,u.id AS student_id,u.name,u.phone FROM subscriptions s JOIN users u ON u.id=s.student_id WHERE s.line_id=? AND s.status IN ('active','pending','waitlist') ORDER BY s.status, s.id", [l.id]),
+      members: db.all("SELECT s.id,s.plan,s.price,s.commission,s.start_date,s.end_date,s.paid,s.status,s.is_alternate,s.auto_renew,u.id AS student_id,u.name,CASE WHEN s.status='active' THEN u.phone ELSE NULL END AS phone FROM subscriptions s JOIN users u ON u.id=s.student_id WHERE s.line_id=? AND s.status IN ('active','pending','waitlist') ORDER BY s.status, s.id", [l.id]),
       runs_today: lineRunsOn(l, t),
     })));
   }));
@@ -805,7 +867,7 @@ function createApp() {
   // ── الاشتراكات ──
   app.post('/api/subscriptions', auth('student'), wrap(async (req, res) => {
     const b = req.body || {};
-    const line = db.get("SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id WHERE l.id=? AND l.active=1 AND d.status='approved'", [Number(b.line_id)]);
+    const line = db.get("SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id JOIN users du ON du.id=l.driver_id WHERE l.id=? AND l.active=1 AND d.status='approved' AND du.blocked=0", [Number(b.line_id)]);
     if (!line) fail(404, 'الخط غير موجود');
     if (!['monthly', 'weekly', 'daily'].includes(b.plan)) fail(400, 'اختار نوع الاشتراك');
     const price = priceFor(line, b.plan);
@@ -825,6 +887,7 @@ function createApp() {
     const alternate = !!b.is_alternate;
     let status = full ? 'waitlist' : (alternate ? 'active' : 'pending');
     let pm = null;
+    if (b.payment_method_id && !gateway.enabled()) fail(400, 'الدفع بالبطاقة مو متوفر حالياً');
     if (b.payment_method_id) {
       pm = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(b.payment_method_id), req.user.id]);
       if (!pm) fail(400, 'البطاقة غير موجودة');
@@ -1035,7 +1098,7 @@ function createApp() {
     const student = db.get('SELECT * FROM users WHERE id=?', [s.student_id]);
     const t = todayStr(req);
     const me = { lat: s.pickup_lat ?? student.home_lat, lng: s.pickup_lng ?? student.home_lng };
-    const others = db.all("SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id WHERE l.active=1 AND d.status='approved' AND l.id<>? AND l.driver_id<>? AND l.university=?", [line.id, line.driver_id, line.university]);
+    const others = db.all("SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id JOIN users du ON du.id=l.driver_id WHERE l.active=1 AND d.status='approved' AND du.blocked=0 AND l.id<>? AND l.driver_id<>? AND l.university=?", [line.id, line.driver_id, line.university]);
     const wantMin = geo.timeToMin(dir === 'go' ? line.depart_time : line.return_time);
     const out = [];
     for (const o of others) {
@@ -1312,7 +1375,7 @@ function createApp() {
   }));
 
   // ── ولي الأمر ──
-  app.post('/api/parent/link', auth('parent'), wrap((req, res) => {
+  app.post('/api/parent/link', auth('parent'), rateLimit('link', 20, 10 * 60000), wrap((req, res) => {
     const code = cleanStr(req.body?.code, 10).toUpperCase();
     const st = db.get("SELECT id,name FROM users WHERE role='student' AND link_code=?", [code]);
     if (!st) fail(404, 'الكود غلط — اطلبه من صفحة حساب الطالب');
@@ -1588,7 +1651,7 @@ function createApp() {
   app.use((err, req, res, next) => {
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'الملف كبير' });
     if (err instanceof SyntaxError && err.body) return res.status(400).json({ error: 'بيانات غير صالحة' });
-    if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
+    if (err instanceof HttpError || (err.status && err.status < 500)) return res.status(err.status).json({ error: err.message });
     console.error(err);
     res.status(500).json({ error: 'صار خطأ بالسيرفر' });
   });

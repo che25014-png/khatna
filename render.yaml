@@ -1,0 +1,39 @@
+# رفع سيرفر المسار على Render بضغطة (Blueprint)
+# Render ← New ← Blueprint ← اختار هذا المستودع
+services:
+  - type: web
+    name: almasar
+    runtime: docker
+    plan: starter            # الخطة المجانية ما بيها قرص دائم، والبيانات تنمسح
+    region: frankfurt        # أقرب منطقة للعراق
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: almasar-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /data
+      - key: OTP_SECRET
+        generateValue: true
+      - key: ADMIN_PHONE
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: OTP_PROVIDER
+        value: console
+      - key: REQUIRE_OTP
+        value: "0"
+      - key: GREEN_API_INSTANCE
+        sync: false
+      - key: GREEN_API_TOKEN
+        sync: false
+      - key: FCM_SERVICE_ACCOUNT
+        sync: false
+      - key: SUPPORT_EMAIL
+        sync: false
+      - key: TRUST_PROXY
+        value: "1"

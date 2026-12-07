@@ -1,8 +1,8 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace "iq.almasar.app"
-    compileSdk rootProject.ext.compileSdkVersion
+    namespace = "iq.almasar.app"
+    compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "iq.almasar.app"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -14,10 +14,9 @@ android {
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    // توقيع نسخة المتجر: يشتغل بس إذا حطيت معلومات الـ keystore بأسرار GitHub
     signingConfigs {
         // مفتاح ثابت لنسخ التجربة حتى كل تحديث ينصّب فوك القديم (مو للمتجر)
         debug {
@@ -26,6 +25,7 @@ android {
             keyAlias "androiddebugkey"
             keyPassword "android"
         }
+        // توقيع نسخة المتجر: من أسرار GitHub (ANDROID_KEYSTORE_*)
         release {
             if (System.getenv("ANDROID_KEYSTORE_PATH")) {
                 storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))

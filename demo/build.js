@@ -78,6 +78,21 @@ self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(caches.match(e.request,{ignoreSearch:true}).then(r=>r||fetch(e.request).then(res=>{if(res.ok&&new URL(e.request.url).origin===location.origin){const cp=res.clone();caches.open(C).then(c=>c.put(e.request,cp))}return res}).catch(()=>caches.match('index.html'))))});
 `);
+    // صفحات سياسة الخصوصية والشروط وحذف الحساب
+    const email = process.env.SUPPORT_EMAIL || '';
+    const vars = {
+      DEVELOPER: process.env.DEVELOPER_NAME || 'فريق المسار',
+      DEVELOPER_EN: process.env.DEVELOPER_NAME_EN || 'the Al-Masar team',
+      CONTACT: email ? `راسلنا على <a href="mailto:${email}">${email}</a>، أو من داخل التطبيق: حسابي ← «تواصل ويانه».` : 'من داخل التطبيق: حسابي ← «تواصل ويانه».',
+      CONTACT_EN: email ? `<a href="mailto:${email}">${email}</a>, or in the app: Account → Contact us.` : 'in the app: Account → Contact us.',
+      DATE: new Date().toISOString().slice(0, 10),
+    };
+    const fill = (t) => t.replace(/\{\{(\w+)\}\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m));
+    const layout = read(R('legal', '_layout.html'));
+    for (const [name, title] of [['privacy', 'سياسة الخصوصية'], ['terms', 'شروط الاستخدام'], ['delete-account', 'حذف الحساب']]) {
+      const body = fill(read(R('legal', `${name}.md.html`)));
+      fs.writeFileSync(path.join(out, `${name}.html`), fill(layout.replace('{{TITLE}}', title).replace('{{TITLE}}', title).replace('{{BODY}}', body)));
+    }
     console.log('✓ dist/pwa (للرفع على GitHub Pages أو أي استضافة)');
     return;
   }

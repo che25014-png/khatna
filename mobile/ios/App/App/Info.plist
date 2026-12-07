@@ -3,7 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>المسار يستخدم موقعك حتى يعرف السايق نقطة صعودك ويتابع رحلتك.</string>
+	<string>المسار يستخدم موقعك حتى يعرف السايق نقطة صعودك ويتابع رحلتك، ويحسب أقصر طريق.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+    <key>CAPACITOR_DEBUG</key>
+	<string>$(CAPACITOR_DEBUG)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} — المسار</title>
+<link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f5f1,#141414);--ink:light-dark(#1b1b1b,#eceae4);--muted:light-dark(#6b6860,#a9a59b);--line:light-dark(#e4e1d8,#2b2b2b);--brand:#f5b700}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 Tahoma,"Segoe UI",sans-serif}
+header{background:#1b1b1b;color:#fff;padding:28px 20px 22px}
+header .in,main{max-width:760px;margin:0 auto}
+header b{display:inline-flex;align-items:center;gap:8px;font-size:18px}
+header b i{width:22px;height:22px;border-radius:6px;background:var(--brand)}
+h1{font-size:30px;line-height:1.2;margin:14px 0 4px}
+header p{margin:0;color:#cfcbbf;font-size:14px}
+main{padding:24px 20px 60px}
+h2{font-size:20px;margin:30px 0 8px;padding-top:18px;border-top:1px solid var(--line)}
+h2:first-child{border:0;padding-top:0;margin-top:0}
+ul{padding-inline-start:20px}li{margin:4px 0}
+.note{background:light-dark(#fff6d9,#2a2410);border-radius:10px;padding:12px 14px}
+.en{direction:ltr;text-align:left;margin-top:44px;border-top:3px solid var(--line);padding-top:10px}
+.en h2{font-size:18px}
+a{color:inherit}
+nav{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin-top:40px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><div class="in"><b><i></i>المسار</b><h1>{{TITLE}}</h1><p>آخر تحديث: {{DATE}}</p></div></header>
+<main>
+{{BODY}}
+<nav><a href="privacy.html">سياسة الخصوصية</a><a href="terms.html">الشروط</a><a href="delete-account.html">حذف الحساب</a><a href="./">التطبيق</a></nav>
+</main>
+</body>
+</html>

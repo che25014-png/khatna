@@ -9,7 +9,8 @@
     "test": "node test/api.test.js",
     "build:demo": "node demo/build.js",
     "build:pwa": "node demo/build.js --pwa",
-    "build:all": "node demo/build.js && node demo/build.js --pwa"
+    "build:all": "node demo/build.js && node demo/build.js --pwa",
+    "review-accounts": "node server/review-accounts.js"
   },
   "author": "",
   "license": "ISC",

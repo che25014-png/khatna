@@ -111,7 +111,7 @@ def run():
             page.set_input_files(f'[data-photo={k}]', '/tmp/photo.png'); page.wait_for_timeout(500)
         page.fill('input[name=name]', 'سايق تجربة'); page.fill('input[name=phone]', '07809999999'); page.fill('input[name=password]', '123456')
         page.click('[data-g=male]'); page.fill('input[name=car_model]', 'كيا'); page.fill('input[name=plate]', '999')
-        page.click('#f button[type=submit]'); wait_text('بانتظار التوثيق'); shot('60_new_driver_pending')
+        page.check('input[name=agree]'); page.click('#f button[type=submit]'); wait_text('بانتظار التوثيق'); shot('60_new_driver_pending')
 
         # الإدارة
         acc('07700000000'); wait_text('لوحة الإدارة'); shot('70_admin')
