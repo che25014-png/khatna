@@ -203,15 +203,16 @@ jobs:
           name: almasar-ios-simulator
           path: almasar-ios-simulator.zip
 
-  ios-store:
-    name: App Store — رفع لـ TestFlight
+  ios-store-check:
+    name: App Store — فحص الأسرار
     needs: test
-    runs-on: macos-15
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.req.outputs.ready }}
     env:
       HAS_ASC: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
-      - name: فحص المتطلبات
-        id: req
+      - id: req
         run: |
           if [ "$HAS_ASC" != "true" ] || [ -z "$ALMASAR_API" ]; then
             echo "::notice::نسخة App Store تحتاج أسرار ASC_KEY_P8 و ASC_KEY_ID و ASC_ISSUER_ID و APPLE_TEAM_ID ومتغير ALMASAR_API (شوف docs/STORE.md)"
@@ -219,14 +220,18 @@ jobs:
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
+
+  ios-store:
+    name: App Store — رفع لـ TestFlight
+    needs: ios-store-check
+    if: needs.ios-store-check.outputs.ready == 'true'
+    runs-on: macos-15
+    steps:
       - uses: actions/checkout@v4
-        if: steps.req.outputs.ready == 'true'
       - uses: maxim-lobanov/setup-xcode@v1
-        if: steps.req.outputs.ready == 'true'
         with:
           xcode-version: latest-stable
       - uses: actions/setup-node@v4
-        if: steps.req.outputs.ready == 'true'
         with:
           node-version: 22
           cache: npm
@@ -234,7 +239,6 @@ jobs:
             package-lock.json
             mobile/package-lock.json
       - name: تجهيز النسخة الحقيقية
-        if: steps.req.outputs.ready == 'true'
         run: |
           npm ci
           cd mobile
@@ -242,7 +246,6 @@ jobs:
           node prepare.js live
           npx cap sync ios
       - name: أرشفة وتوقيع ورفع لـ App Store Connect
-        if: steps.req.outputs.ready == 'true'
         working-directory: mobile/ios/App
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
