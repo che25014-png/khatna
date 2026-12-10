@@ -106,7 +106,7 @@ server/
   seed.js       البيانات التجريبية
 public/         الواجهة (HTML/CSS/JS بدون أطر)
 test/
-  api.test.js   182 اختبار للباك إند (npm test)
+  api.test.js   185 اختبار للباك إند (npm test)
   ui_test.py    اختبار الواجهة بالمتصفح (Playwright)
   ui_demo_test.py  اختبار نسخة التجربة
 demo/           بناء نسخة التجربة (shims للمتصفح + لوحة التجربة)

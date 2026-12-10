@@ -243,6 +243,16 @@ function creditStudent(studentId, amount, reason, ref) {
   db.run('INSERT INTO wallet_tx (user_id,amount,reason,ref) VALUES (?,?,?,?)', [studentId, amount, reason, ref]);
 }
 
+// فلوس السايق: الطلاب يدفعون بالبطاقة للمسار. حصته = المبلغ كامل (بطاقة + رصيد تعويض) ناقص 5%،
+// وينخصم منها تعويض الرحلات اللي فاتته (هذا التعويض يروح للخط البديل).
+function driverMoney(driverId) {
+  const p = db.get(`SELECT COALESCE(SUM(p.amount),0) AS card, COALESCE(SUM(p.amount + p.wallet_used - p.commission),0) AS net
+    FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id WHERE l.driver_id=? AND p.method<>'cash'`, [driverId]);
+  const deductions = db.get("SELECT COALESCE(SUM(m.credit),0) AS c FROM missed_reports m JOIN lines l ON l.id=m.line_id WHERE l.driver_id=? AND m.status='approved'", [driverId]).c;
+  const paidOut = db.get('SELECT COALESCE(SUM(amount),0) AS c FROM driver_payouts WHERE driver_id=?', [driverId]).c;
+  return { card_total: p.card, card_net: p.net, deductions, paid_out: paidOut, payout_due: p.net - deductions - paidOut };
+}
+
 function activeSubsOn(lineId, date) {
   return db.all(
     "SELECT s.*, u.name AS student_name, u.phone AS student_phone, u.live_lat, u.live_lng, u.live_at, u.home_lat, u.home_lng FROM subscriptions s JOIN users u ON u.id=s.student_id WHERE s.line_id=? AND s.status='active' AND s.start_date<=? AND s.end_date>=? ORDER BY s.id",
@@ -394,7 +404,8 @@ async function chargeSubscription(s, line, reason) {
   });
   const what = `${line.title} — ${PLAN_LABEL[s.plan]} من ${s.start_date}${s.end_date !== s.start_date ? ` لحد ${s.end_date}` : ''}`;
   const body = `${amount ? `انسحب ${fmtIqd(amount)} من ${cardLabel(method)}` : 'انسدد من رصيد التعويض'}${walletUsed && amount ? ` (+ ${fmtIqd(walletUsed)} من رصيدك)` : ''} — ${what}`;
-  notify(s.student_id, reason === 'renew' ? 'تجدد اشتراكك تلقائياً ✅' : 'انسدد اشتراكك بالبطاقة ✅', body, 'pay');
+  const altNote = s.is_alternate && walletUsed ? ` — تعويض خطك (${fmtIqd(walletUsed)}) راح للخط البديل` : '';
+  notify(s.student_id, s.is_alternate ? 'انحجز الخط البديل لليوم ✅' : reason === 'renew' ? 'تجدد اشتراكك تلقائياً ✅' : 'انسدد اشتراكك بالبطاقة ✅', body + altNote, 'pay');
   if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, `انسدد اشتراك ${student.name} ✅`, body, 'pay');
   notify(line.driver_id, `${student.name} سدد بالبطاقة`, `${what} — المبلغ يوصلك من المسار بعد خصم 5%`, 'pay');
   return { ok: true, amount, wallet_used: walletUsed, method };
@@ -412,7 +423,7 @@ async function runBilling(req) {
   const out = { charged: 0, renewed: 0, failed: 0, stopped: 0 };
   try {
     // 1) تسديد أول دفعة
-    for (const s of db.all("SELECT * FROM subscriptions WHERE status='active' AND paid=0 AND payment_method_id IS NOT NULL AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t])) {
+    for (const s of db.all("SELECT * FROM subscriptions WHERE status='active' AND paid=0 AND end_date>=? AND payment_method_id IS NOT NULL AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t, t])) {
       const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
       db.run('UPDATE subscriptions SET last_bill_attempt=? WHERE id=?', [t, s.id]);
       const r = await chargeSubscription(s, line, 'first');
@@ -882,13 +893,16 @@ function createApp() {
     const b = req.body || {};
     const line = db.get("SELECT l.* FROM lines l JOIN drivers d ON d.user_id=l.driver_id JOIN users du ON du.id=l.driver_id WHERE l.id=? AND l.active=1 AND d.status='approved' AND du.blocked=0", [Number(b.line_id)]);
     if (!line) fail(404, 'الخط غير موجود');
+    // الخط البديل: يوم واحد بس (اليوم)، ما يتجدد، واشتراكك الأصلي يبقى مثل ما هو
+    const alternate = !!b.is_alternate;
+    if (alternate) b.plan = 'daily';
     if (!['monthly', 'weekly', 'daily'].includes(b.plan)) fail(400, 'اختار نوع الاشتراك');
-    const price = priceFor(line, b.plan);
+    const price = alternate ? (line.price_daily || dayValue(line, 'daily')) : priceFor(line, b.plan);
     if (!price) fail(400, 'هذا الخط ما بيه هذا النوع من الاشتراك');
     if (!genderOk(line.gender_policy, req.user.gender)) fail(403, line.gender_policy === 'female' ? 'هذا الخط للبنات فقط' : 'هذا الخط للولد فقط');
     if (!audienceOk(line.audience, req.user.rider_type)) fail(403, line.audience === 'staff' ? 'هذا الخط للتدريسيين فقط' : 'هذا الخط للطلاب فقط');
     const t = todayStr(req);
-    const start = isDate(b.start_date) ? b.start_date : t;
+    const start = alternate ? t : (isDate(b.start_date) ? b.start_date : t);
     if (start < t) fail(400, 'تاريخ البداية لازم اليوم أو بعده');
     if (start > addDays(t, 60)) fail(400, 'تاريخ البداية بعيد');
     const end = addDays(start, PLAN_DAYS[b.plan] - 1);
@@ -897,14 +911,14 @@ function createApp() {
     if (overlap) fail(409, 'عندك اشتراك بهذا الخط بنفس الفترة');
     const pickupLat = num(b.pickup_lat) ?? req.user.home_lat, pickupLng = num(b.pickup_lng) ?? req.user.home_lng;
     const full = maxSeatsTaken(line.id, start, end) >= line.seats;
-    const alternate = !!b.is_alternate;
+    if (alternate && full) fail(409, 'الخط البديل امتلأ — جرب خط ثاني');
     let status = full ? 'waitlist' : (alternate ? 'active' : 'pending');
     // الدفع بالبطاقة (ماستر/فيزا) فقط
     if (!gateway.enabled()) fail(503, 'الدفع بالبطاقة راح يتفعل قريباً — الاشتراك مو متوفر حالياً');
     if (!b.payment_method_id) fail(400, 'اختار بطاقة ماستر أو فيزا للدفع');
     const pm = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(b.payment_method_id), req.user.id]);
     if (!pm) fail(400, 'البطاقة غير موجودة');
-    const renew = b.auto_renew === false ? 0 : 1;
+    const renew = alternate || b.auto_renew === false ? 0 : 1;
     const { id } = db.run(
       'INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,is_alternate,auto_renew,payment_method_id,payer_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       [line.id, req.user.id, b.plan, price, commissionOf(price), start, end, pickupLat, pickupLng, status, alternate ? 1 : 0, renew, pm.id, req.user.id]
@@ -1079,7 +1093,7 @@ function createApp() {
           db.run("UPDATE trips SET status='missed' WHERE id=?", [tr.id]);
           db.run('UPDATE drivers SET missed_count = missed_count + 1 WHERE user_id=?', [line.driver_id]);
         }
-        notify(line.driver_id, 'رحلة فاتت — انخصم من الطالب', `${req.user.name}: ${credit.toLocaleString('en')} د.ع`, 'missed');
+        notify(line.driver_id, 'رحلة فاتت — تنخصم من حصتك', `${req.user.name}: ${credit.toLocaleString('en')} د.ع تعويض يروح للخط البديل`, 'missed');
       }
     });
     notifyParents(s.student_id, `الخط ما اجه لـ ${req.user.name}`, 'شوفوا الخطوط البديلة بالتطبيق', 'missed');
@@ -1245,7 +1259,7 @@ function createApp() {
         const credit = tripCredit(line, s.plan);
         const { id } = db.run("INSERT INTO missed_reports (line_id,student_id,date,direction,status,credit) VALUES (?,?,?,?,'approved',?)", [line.id, s.student_id, t, dir, credit]);
         creditStudent(s.student_id, credit, `تعويض: السايق لغى الرحلة (${reason})`, `missed:${id}`);
-        notify(s.student_id, 'السايق لغى رحلة اليوم', `${reason} — انضافلك ${credit.toLocaleString('en')} د.ع تعويض. افتح التطبيق تلگى خط بديل`, `alt:${s.id}:${dir}`);
+        notify(s.student_id, 'السايق لغى رحلة اليوم', `${reason} — انضافلك ${credit.toLocaleString('en')} د.ع تعويض ينخصم من الخط البديل لليوم. اشتراكك يبقى مثل ما هو`, `alt:${s.id}:${dir}`);
         notifyParents(s.student_id, `خط ${s.student_name} ملغي اليوم`, reason, 'missed');
         affected++;
       }
@@ -1492,18 +1506,14 @@ function createApp() {
     const pays = db.all('SELECT p.*, s.plan, l.title, u.name FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id JOIN users u ON u.id=s.student_id WHERE l.driver_id=? ORDER BY p.id DESC', [req.user.id]);
     const unpaid = db.all("SELECT s.id,s.price,s.plan,s.start_date,u.name,l.title FROM subscriptions s JOIN lines l ON l.id=s.line_id JOIN users u ON u.id=s.student_id WHERE l.driver_id=? AND s.status='active' AND s.paid=0", [req.user.id]);
     const settled = db.get('SELECT COALESCE(SUM(amount),0) AS s FROM commission_settlements WHERE driver_id=?', [req.user.id]).s;
-    const paidOut = db.get('SELECT COALESCE(SUM(amount),0) AS s FROM driver_payouts WHERE driver_id=?', [req.user.id]).s;
-    const cash = pays.filter((p) => p.method === 'cash');
-    const online = pays.filter((p) => p.method !== 'cash'); // بطاقة أو رصيد: الفلوس عند المسار
+    const cashCommission = pays.filter((p) => p.method === 'cash').reduce((a, p) => a + p.commission, 0);
     const commission = pays.reduce((a, p) => a + p.commission, 0);
-    const cashCommission = cash.reduce((a, p) => a + p.commission, 0);
-    const onlineNet = online.reduce((a, p) => a + p.amount - p.commission, 0);
+    const money = driverMoney(req.user.id);
     res.json({
-      collected: cash.reduce((a, p) => a + p.amount, 0),
-      card_total: online.reduce((a, p) => a + p.amount, 0),
-      card_net: onlineNet, paid_out: paidOut, payout_due: onlineNet - paidOut,
+      ...money,
+      collected: pays.filter((p) => p.method === 'cash').reduce((a, p) => a + p.amount, 0),
       commission_total: commission, commission_settled: settled, commission_due: cashCommission - settled,
-      net: pays.reduce((a, p) => a + p.amount, 0) - commission,
+      net: pays.reduce((a, p) => a + p.amount + p.wallet_used, 0) - commission,
       unpaid, unpaid_total: unpaid.reduce((a, u) => a + u.price, 0), payments: pays,
     });
   }));
@@ -1525,7 +1535,7 @@ function createApp() {
       commission_earned: commission, commission_settled: settled, commission_due: cashComm - settled,
       commission_expected: db.get("SELECT COALESCE(SUM(commission),0) AS c FROM subscriptions WHERE status='active' AND paid=0").c,
       card_collected: db.get("SELECT COALESCE(SUM(amount),0) AS c FROM payments WHERE method<>'cash'").c,
-      payouts_due: db.get("SELECT COALESCE(SUM(amount - commission),0) AS c FROM payments WHERE method<>'cash'").c - db.get('SELECT COALESCE(SUM(amount),0) AS c FROM driver_payouts').c,
+      payouts_due: db.all("SELECT user_id FROM drivers").reduce((a, d) => a + Math.max(0, driverMoney(d.user_id).payout_due), 0),
       autopay_subs: c("SELECT COUNT(*) AS c FROM subscriptions WHERE status='active' AND auto_renew=1"),
       open_reports: c("SELECT COUNT(*) AS c FROM reports WHERE status='open'"),
       open_missed: c("SELECT COUNT(*) AS c FROM missed_reports WHERE status='open'"),
@@ -1592,10 +1602,9 @@ function createApp() {
     const rows = db.all(`SELECT u.id, u.name, u.phone,
       (SELECT COALESCE(SUM(p.commission),0) FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id WHERE l.driver_id=u.id AND p.method='cash') AS earned,
       (SELECT COALESCE(SUM(amount),0) FROM commission_settlements c WHERE c.driver_id=u.id) AS settled,
-      (SELECT COALESCE(SUM(p.amount - p.commission),0) FROM payments p JOIN subscriptions s ON s.id=p.subscription_id JOIN lines l ON l.id=s.line_id WHERE l.driver_id=u.id AND p.method<>'cash') AS card_net,
-      (SELECT COALESCE(SUM(amount),0) FROM driver_payouts o WHERE o.driver_id=u.id) AS paid_out
+      0 AS x
       FROM users u JOIN drivers d ON d.user_id=u.id WHERE d.status='approved'`);
-    res.json(rows.map((r) => ({ ...r, due: r.earned - r.settled, payout_due: r.card_net - r.paid_out })));
+    res.json(rows.map(({ x, ...r }) => ({ ...r, ...driverMoney(r.id), due: r.earned - r.settled })));
   }));
   app.post('/api/admin/commissions/settle', auth('admin'), wrap((req, res) => {
     const did = Number(req.body?.driver_id), amount = Number(req.body?.amount);

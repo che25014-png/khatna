@@ -955,18 +955,21 @@ function ago(at) {
 
 async function screenAlternates(subId, dir) {
   loading('خط بديل');
-  const alts = await GET(`/api/subscriptions/${subId}/alternates?direction=${dir}`);
+  const [alts, w] = await Promise.all([GET(`/api/subscriptions/${subId}/alternates?direction=${dir}`), GET('/api/wallet')]);
+  const credit = w.balance;
+  const toPay = (p) => Math.max(0, p - credit);
   shell('خط بديل لليوم', `
-    <div class="card warn"><b>خطوط بديلة لليوم (${dir === 'go' ? 'الذهاب' : 'الرجعة'})</b><p class="small">إذا خطك تأخر، أو تعطل، أو ما تكدر تلحگه: هاي خطوط قريبة منك لنفس الجامعة وبوقت قريب، وبيها مقاعد فارغة. الحجز اليومي يتأكد فوراً.</p></div>
+    <div class="card warn"><b>خط بديل ليوم واحد (${dir === 'go' ? 'الذهاب' : 'الرجعة'})</b><p class="small">الحجز لليوم بس وما يتجدد، واشتراكك بخطك الأصلي يبقى مثل ما هو${credit ? `. تعويضك <b>${fmt(credit)} د.ع</b> يروح للخط البديل وينخصم من سعره` : ''}.</p></div>
     ${alts.length ? alts.map((a) => `${lineCard({ ...a, price: a.day_price, plan: 'daily' }, { score: false })}
       <div class="row" style="gap:8px;margin-top:-6px"><span class="small muted grow">${a.time_diff_min > 0 ? `يطلع بعد خطك بـ ${a.time_diff_min} دقيقة` : a.time_diff_min < 0 ? `يطلع قبل خطك بـ ${-a.time_diff_min} دقيقة` : 'نفس الوقت'}</span>
-      ${a.has_daily ? `<button class="btn primary sm" data-book="${a.id}">احجز اليوم بـ ${fmt(a.day_price)}</button>` : `<button class="btn sm" data-line="${a.id}">التفاصيل</button>`}</div>`).join('')
+      <button class="btn primary sm" data-book="${a.id}" data-price="${a.day_price}">${credit ? (toPay(a.day_price) ? `احجز اليوم — تدفع ${fmt(toPay(a.day_price))}` : 'احجز اليوم — مجاناً من التعويض') : `احجز اليوم بـ ${fmt(a.day_price)}`}</button></div>`).join('')
       : empty('😕', 'ماكو خط بديل متوفر هسه', '<button class="btn dark" id="req" style="margin-top:12px">اطلب خط</button>')}`, { back: true });
   bindLineCards();
   $$('[data-book]').forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
-    if (!(await confirmBox('حجز يومي', 'تحجز مقعد بهذا الخط لليوم بس، والسايق يوصله إشعار.', 'احجز'))) return;
-    act(b, async () => POST('/api/subscriptions', { line_id: Number(b.dataset.book), plan: 'daily', is_alternate: true, payment_method_id: await firstCardOrAsk() }), 'تم الحجز وانسحب من البطاقة ✓').then((r) => r && go('#/s/home'));
+    const price = Number(b.dataset.price);
+    if (!(await confirmBox('حجز خط بديل لليوم', `مقعد لليوم بس، وخطك الأصلي يبقى.${credit ? ` ينخصم ${fmt(Math.min(credit, price))} من تعويضك` : ''}${toPay(price) ? ` وينسحب ${fmt(toPay(price))} من البطاقة.` : ' وما ينسحب شي من البطاقة.'}`, 'احجز'))) return;
+    act(b, async () => POST('/api/subscriptions', { line_id: Number(b.dataset.book), plan: 'daily', is_alternate: true, payment_method_id: await firstCardOrAsk() }), 'انحجز الخط البديل لليوم ✓').then((r) => r && go('#/s/home'));
   }));
   const rq = $('#req'); if (rq) rq.onclick = requestSheet;
 }
@@ -976,7 +979,7 @@ async function screenWallet() {
   const w = await GET('/api/wallet');
   shell('رصيد التعويض', `
     <div class="stat brand"><div class="k">رصيدك</div><div class="v">${iqd(w.balance)}</div></div>
-    <p class="small muted">إذا الخط ما اجه أو السايق لغى الرحلة، تنضاف قيمة الرحلة لرصيدك، وتنخصم تلقائياً من دفعتك الجاية.</p>
+    <p class="small muted">إذا الخط ما اجه أو السايق لغى الرحلة، تنضاف قيمة الرحلة لرصيدك وتروح للخط البديل لليوم. إذا ما حجزت بديل، تنخصم من دفعتك الجاية.</p>
     <div class="card list">${w.tx.length ? w.tx.map((t) => `<div class="item"><div class="grow"><b>${esc(t.reason)}</b><div class="small muted num">${esc(t.created_at)}</div></div><b class="num" style="color:${t.amount > 0 ? 'var(--green)' : 'var(--red)'}">${t.amount > 0 ? '+' : ''}${fmt(t.amount)}</b></div>`).join('') : '<p class="muted">ماكو حركات.</p>'}</div>`, { back: true });
 }
 
@@ -1179,8 +1182,9 @@ async function screenEarnings() {
       <div class="stat"><div class="k">💳 دفعات الطلاب بالبطاقة</div><div class="v">${iqd(e.card_total)}</div></div>
       <div class="stat"><div class="k">حصتك (بعد 5%)</div><div class="v">${iqd(e.card_net)}</div></div>
       <div class="stat"><div class="k">انحوّل لك</div><div class="v">${iqd(e.paid_out)}</div></div>
+      ${e.deductions ? `<div class="stat"><div class="k">تعويض رحلات فاتتك</div><div class="v" style="color:var(--red)">−${iqd(e.deductions)}</div></div>` : ''}
     </div>
-    <p class="small muted">الطلاب يدفعون بالبطاقة للمسار، والمسار يحوّلك حصتك بعد خصم عمولة 5%. ما تحتاج تستلم كاش.</p>
+    <p class="small muted">الطلاب يدفعون بالبطاقة للمسار، والمسار يحوّلك حصتك بعد خصم عمولة 5%. إذا فاتتك رحلة، تعويض الطالب ينخصم من حصتك ويروح للخط البديل.</p>
     ${e.unpaid.length ? `<div class="section-title"><h2>بانتظار الدفع 💳</h2></div><div class="card list">${e.unpaid.map((u) => `<div class="item"><div class="grow"><b>${esc(u.name)}</b><div class="small muted">${esc(u.title)} · ${PLAN[u.plan]}</div></div><b>${fmt(u.price)}</b></div>`).join('')}</div><p class="small muted">البطاقة انرفضت، ونعيد المحاولة كل يوم. بعد 3 مرات ينلغي الاشتراك ويفرغ المقعد.</p>` : ''}
     <div class="section-title"><h2>آخر الدفعات</h2></div>
     <div class="card list">${e.payments.length ? e.payments.map((p) => `<div class="item"><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.title)} · ${PLAN[p.plan]} · <span class="num">${esc(p.created_at.slice(0, 10))}</span></div></div><div style="text-align:left"><b>${fmt(p.amount)}</b><div class="small muted">${p.method === 'cash' ? '💵 كاش' : p.method === 'wallet' ? '🎁 رصيد تعويض' : '💳 بطاقة'} · عمولة ${fmt(p.commission)}</div></div></div>`).join('') : '<p class="muted">ماكو دفعات بعد.</p>'}</div>`);
@@ -1313,7 +1317,7 @@ async function screenAdminMoney() {
   shell('العمولات والعطل', `
     <div class="section-title"><h2>💳 تحويلات للسواق (الدفع بالبطاقة)</h2></div>
     <p class="small muted">المسار يستلم فلوس البطاقة، ويحوّل للسايق حصته بعد خصم 5%.</p>
-    <div class="card list">${rows.map((r) => `<div class="item"><div class="grow"><b>${esc(r.name)}</b><div class="small muted">صافي البطاقة ${fmt(r.card_net)} · محوّل ${fmt(r.paid_out)}</div></div>
+    <div class="card list">${rows.map((r) => `<div class="item"><div class="grow"><b>${esc(r.name)}</b><div class="small muted">صافي البطاقة ${fmt(r.card_net)}${r.deductions ? ` · تعويضات −${fmt(r.deductions)}` : ""} · محوّل ${fmt(r.paid_out)}</div></div>
       <b class="num" style="color:${r.payout_due > 0 ? 'var(--red)' : 'var(--green)'}">${fmt(r.payout_due)}</b>${r.payout_due > 0 ? `<button class="btn sm primary" data-payout="${r.id}" data-due="${r.payout_due}" data-name="${esc(r.name)}">حوّلت</button>` : ''}</div>`).join('') || '<p class="muted">ماكو سواق.</p>'}</div>
     <div class="section-title"><h2>العطل الرسمية</h2></div>
     <p class="small muted">بأيام العطل ما تطلع رحلات وما ينحجز يومي.</p>

@@ -207,11 +207,14 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('خط بديل للطالبة (خط البنات)', r.status === 200 && r.data.some((x) => x.id === L2), r.data.map((x) => x.id));
     r = await api.get(`/api/subscriptions/${S_B}/alternates?direction=return`, B);
     check('البديل للولد ما بيه خط بنات', !r.data.some((x) => x.id === L2));
-    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'daily', is_alternate: true, payment_method_id: cA });
-    check('حجز يومي بالخط البديل تلقائي', r.status === 201 && r.data.status === 'active' && r.data.price === 7000 && r.data.commission === 350, r.data);
+    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'monthly', is_alternate: true, payment_method_id: cA });
+    check('الخط البديل ليوم واحد بس حتى لو طلب شهري، وما يتجدد', r.status === 201 && r.data.status === 'active' && r.data.plan === 'daily' && r.data.start_date === r.data.end_date && r.data.auto_renew === 0 && r.data.price === 7000 && r.data.commission === 350, r.data);
+    check('الاشتراك الأصلي يبقى مثل ما هو', db.get('SELECT status, line_id FROM subscriptions WHERE id=?', [S_A]).status === 'active');
     const altPay = db.get('SELECT * FROM payments WHERE subscription_id=?', [r.data.id]);
     check('البديل انسدد بالبطاقة وانخصم رصيد التعويض أولاً', altPay && altPay.method === 'card' && altPay.wallet_used === creditCancel && altPay.amount === 7000 - creditCancel, altPay);
     check('رصيد التعويض انصرف', (await api.get('/api/wallet', A)).data.balance === 0);
+    r = await api.get('/api/driver/earnings', D2);
+    check('سايق الخط البديل ياخذ السعر كامل (بطاقة + تعويض) بعد 5%', r.data.card_net === 7000 - 350, r.data);
 
     // ── الخط ما اجه (بلاغ من الطالب) ──
     NOW = '2026-12-07T04:35:00Z'; // الاثنين 7:35 — قبل الموعد + 20 دقيقة
@@ -237,7 +240,9 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     // ── الدفع والعمولة (بطاقة فقط) ──
     check('ماكو تسجيل دفع كاش من السايق', (await api.post(`/api/subscriptions/${S_A}/pay`, D1)).status === 404);
     r = await api.get('/api/driver/earnings', D1);
-    check('السايق يشوف حصته عند المسار بعد 5% وماكو عمولة كاش', r.data.card_net === 95000 + 25650 && r.data.payout_due === 120650 && r.data.commission_due === 0 && r.data.unpaid.length === 0, r.data);
+    const missedL1 = db.get("SELECT SUM(credit) AS c FROM missed_reports WHERE line_id=? AND status='approved'", [L1]).c;
+    check('السايق يشوف حصته عند المسار بعد 5% وماكو عمولة كاش', r.data.card_net === 95000 + 25650 && r.data.commission_due === 0 && r.data.unpaid.length === 0, r.data);
+    check('تعويض الرحلات اللي فاتته ينخصم من حصته', missedL1 > 0 && r.data.deductions === missedL1 && r.data.payout_due === 120650 - missedL1, r.data);
     r = await api.get('/api/admin/stats', AD);
     check('الإدارة تشوف أرباح العمولة من البطاقة', r.data.commission_earned === 5000 + 1350 + 350 && r.data.card_collected > 0, r.data);
 
@@ -397,9 +402,10 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     r = await reg({ role: 'student', name: 'يومي بطاقة', phone: '07790000002', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
     const F = r.data.token;
     const cardF = (await api.post('/api/payment-methods/demo', F, {})).data.id;
-    r = await api.post('/api/subscriptions', F, { line_id: L4, plan: 'daily', is_alternate: true, payment_method_id: cardF });
-    check('اشتراك يومي بالبطاقة ينسحب فوراً', r.data.status === 'active' && db.get('SELECT paid FROM subscriptions WHERE id=?', [r.data.id]).paid === 1, r.data);
+    r = await api.post('/api/subscriptions', F, { line_id: L4, plan: 'daily', payment_method_id: cardF });
     const S_F = r.data.id;
+    await api.post(`/api/subscriptions/${S_F}/accept`, D3);
+    check('اشتراك يومي بالبطاقة ينسحب لما يوافق السايق', db.get('SELECT paid, auto_renew FROM subscriptions WHERE id=?', [S_F]).paid === 1, r.data);
     await api.post('/api/admin/billing/run', AD);
     let nf = db.get('SELECT * FROM subscriptions WHERE renewed_from=?', [S_F]);
     check('اليومي يتجدد لليوم الجاي (الخميس)', nf && nf.start_date === '2027-01-14' && nf.end_date === '2027-01-14' && nf.paid === 1, nf);
@@ -411,7 +417,8 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     r = await reg({ role: 'student', name: 'بطاقة مرفوضة', phone: '07790000003', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
     const G = r.data.token;
     const cardG = (await api.post('/api/payment-methods/demo', G, { kind: 'decline' })).data.id;
-    r = await api.post('/api/subscriptions', G, { line_id: L4, plan: 'weekly', is_alternate: true, payment_method_id: cardG });
+    r = await api.post('/api/subscriptions', G, { line_id: L4, plan: 'weekly', payment_method_id: cardG });
+    await api.post(`/api/subscriptions/${r.data.id}/accept`, D3);
     check('البطاقة المرفوضة: الاشتراك يبقى غير مدفوع', db.get('SELECT paid FROM subscriptions WHERE id=?', [r.data.id]).paid === 0);
     check('إشعار فشل السحب', (await notifs(G)).some((n) => n.title.includes('ما گدرنا نسحب')));
 
