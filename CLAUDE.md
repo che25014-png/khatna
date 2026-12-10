@@ -7,7 +7,7 @@
 npm install
 npm run seed          # بيانات تجريبية (npm run seed -- --force حتى تمسح وتعيد)
 npm start             # http://localhost:3000
-npm test              # 178 اختبار للباك إند — لازم تبقى كلها ناجحة
+npm test              # 182 اختبار للباك إند — لازم تبقى كلها ناجحة
 npm run build:demo    # dist/almasar-mvp.html (نسخة التجربة، ملف واحد)
 npm run build:pwa     # dist/pwa (نسخة الويب اللي تنزل على الموبايل)
 python3 test/ui_test.py        # اختبار الواجهة (يحتاج السيرفر شغال على 3000 وبيانات seed جديدة)
@@ -33,9 +33,9 @@ python3 test/ui_demo_test.py   # اختبار نسخة التجربة (node test
 - العمولة 5% من `COMMISSION_RATE` بـ `server/constants.js`.
 - الأدوار: `student` (وبيه `rider_type`: `student` أو `staff` للدكاترة)، `driver`، `parent`، `admin`. الخط عنده `audience`: `all`/`students`/`staff`.
 - التنبيهات حسب الموقع بـ `checkProximity()` (قريب ≤ 1 كم، وصل ≤ 150 م، الجامعة ≤ 300 م) ويمنع التكرار جدول `trip_alerts`.
-- الدفع بالبطاقة: السيرفر ما يخزن رقم بطاقة أبداً، بس توكن البوابة وآخر 4 أرقام. فلوس البطاقة تروح للمسار، والسايق ياخذ حصته بـ `driver_payouts` بعد 5%. الكاش: السايق يسلّم 5% (`commission_settlements`).
+- الدفع بالبطاقة: السيرفر ما يخزن رقم بطاقة أبداً، بس توكن البوابة وآخر 4 أرقام. **الدفع بالبطاقة (ماستر/فيزا) فقط**، ماكو كاش: `POST /api/subscriptions` يطلب `payment_method_id`. المبلغ ينسحب لما يوافق السايق (أو فوراً للخط البديل)، والفلوس تروح للمسار، والسايق ياخذ حصته بـ `driver_payouts` بعد 5%. اشتراك ما انسدد بعد 3 محاولات (`runBilling`) ينلغي. جدول `commission_settlements` باقي بس للبيانات القديمة.
 - التجديد التلقائي: شهري/أسبوعي يبدي اليوم اللي بعد الانتهاء، اليومي ليوم الدوام الجاي. 3 مرات رفض ← يوقف التجديد.
-- بالإنتاج بدون `PAYMENT_PROVIDER` الدفع بالبطاقة مطفي (`gateway.enabled()`)، والواجهة تخفيه حسب `meta.payments`.
+- بالإنتاج بدون `PAYMENT_PROVIDER` الدفع مطفي (`gateway.enabled()`) فالاشتراك الجديد يرجع 503، والواجهة تكتب "يتفعل قريباً" حسب `meta.payments`.
 - حذف الحساب `DELETE /api/me` (شرط المتاجر): يمسح البيانات الشخصية ويبقي سجلات الدفع بدون اسم.
 - بالاختبارات الوقت يتثبت بهيدر `x-test-now` (بس لما `NODE_ENV=test`).
 - بعد أي تعديل: `npm test`، وبعدها `npm run build:demo` إذا تغيرت الواجهة.

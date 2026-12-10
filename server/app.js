@@ -412,11 +412,16 @@ async function runBilling(req) {
   const out = { charged: 0, renewed: 0, failed: 0, stopped: 0 };
   try {
     // 1) تسديد أول دفعة
-    for (const s of db.all("SELECT * FROM subscriptions WHERE status='active' AND auto_renew=1 AND paid=0 AND payment_method_id IS NOT NULL AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t])) {
+    for (const s of db.all("SELECT * FROM subscriptions WHERE status='active' AND paid=0 AND payment_method_id IS NOT NULL AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t])) {
       const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
       db.run('UPDATE subscriptions SET last_bill_attempt=? WHERE id=?', [t, s.id]);
       const r = await chargeSubscription(s, line, 'first');
-      if (r.ok) out.charged++; else { out.failed++; failNotice(s, line, r.error); }
+      if (r.ok) { out.charged++; continue; }
+      out.failed++;
+      const fails = s.fail_count + 1;
+      db.run('UPDATE subscriptions SET fail_count=? WHERE id=?', [fails, s.id]);
+      if (fails >= 3) { cancelUnpaid(s, line, r.error); out.stopped++; }
+      else failNotice(s, line, r.error);
     }
     // 2) التجديد: الاشتراك ينتهي اليوم (أو انتهى قريب والسيرفر كان طافي)
     const due = db.all("SELECT * FROM subscriptions WHERE status IN ('active','ended') AND auto_renew=1 AND renewed=0 AND end_date<=? AND end_date>=? AND (last_bill_attempt IS NULL OR last_bill_attempt < ?)", [t, addDays(t, -3), t]);
@@ -452,8 +457,16 @@ async function runBilling(req) {
   } finally { billingBusy = false; }
   return out;
 }
+// الدفع بالبطاقة فقط: اشتراك ما انسدد بعد 3 محاولات ينلغي ويفرغ مقعده
+function cancelUnpaid(s, line, error) {
+  db.run("UPDATE subscriptions SET status='cancelled', auto_renew=0 WHERE id=?", [s.id]);
+  const msg = `${line.title}: البطاقة انرفضت 3 مرات (${error}). انلغى الاشتراك — ضيف بطاقة ثانية واشترك من جديد.`;
+  notify(s.student_id, 'انلغى اشتراكك لأن الدفع ما تم', msg, `sub:${s.id}`);
+  if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, 'انلغى الاشتراك لأن الدفع ما تم', msg, 'pay');
+  notify(line.driver_id, 'مقعد صار فارغ', `اشتراك انلغى لأن الدفع ما تم — ${line.title}`, 'sub');
+}
 function failNotice(s, line, error, renewal) {
-  const msg = `${line.title}: ${error}. راح نحاول مرة ثانية باچر — أو ادفع كاش للسايق.`;
+  const msg = `${line.title}: ${error}. راح نحاول مرة ثانية باچر — تأكد من رصيد البطاقة أو بدّلها.`;
   notify(s.student_id, renewal ? 'ما گدرنا نجدد اشتراكك' : 'ما گدرنا نسحب من البطاقة', msg, `sub:${s.id}`);
   if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, 'ما گدرنا نسحب من البطاقة', msg, 'pay');
 }
@@ -886,17 +899,17 @@ function createApp() {
     const full = maxSeatsTaken(line.id, start, end) >= line.seats;
     const alternate = !!b.is_alternate;
     let status = full ? 'waitlist' : (alternate ? 'active' : 'pending');
-    let pm = null;
-    if (b.payment_method_id && !gateway.enabled()) fail(400, 'الدفع بالبطاقة مو متوفر حالياً');
-    if (b.payment_method_id) {
-      pm = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(b.payment_method_id), req.user.id]);
-      if (!pm) fail(400, 'البطاقة غير موجودة');
-    }
+    // الدفع بالبطاقة (ماستر/فيزا) فقط
+    if (!gateway.enabled()) fail(503, 'الدفع بالبطاقة راح يتفعل قريباً — الاشتراك مو متوفر حالياً');
+    if (!b.payment_method_id) fail(400, 'اختار بطاقة ماستر أو فيزا للدفع');
+    const pm = db.get('SELECT * FROM payment_methods WHERE id=? AND user_id=? AND active=1', [Number(b.payment_method_id), req.user.id]);
+    if (!pm) fail(400, 'البطاقة غير موجودة');
+    const renew = b.auto_renew === false ? 0 : 1;
     const { id } = db.run(
       'INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,is_alternate,auto_renew,payment_method_id,payer_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      [line.id, req.user.id, b.plan, price, commissionOf(price), start, end, pickupLat, pickupLng, status, alternate ? 1 : 0, pm ? 1 : 0, pm ? pm.id : null, pm ? req.user.id : null]
+      [line.id, req.user.id, b.plan, price, commissionOf(price), start, end, pickupLat, pickupLng, status, alternate ? 1 : 0, renew, pm.id, req.user.id]
     );
-    if (pm && status === 'active') { const ns = db.get('SELECT * FROM subscriptions WHERE id=?', [id]); await chargeSubscription(ns, line, 'first').then((r) => { if (!r.ok) failNotice(ns, line, r.error); }); }
+    if (status === 'active') { const ns = db.get('SELECT * FROM subscriptions WHERE id=?', [id]); await chargeSubscription(ns, line, 'first').then((r) => { if (!r.ok) failNotice(ns, line, r.error); }); }
     const msg = `${req.user.name} — ${PLAN_LABEL[b.plan]} (${price.toLocaleString('en')} د.ع)`;
     if (status === 'pending') notify(line.driver_id, 'طلب انضمام جديد', msg, `sub:${id}`);
     else if (status === 'active') notify(line.driver_id, 'راكب بديل لليوم', msg + ' — حجز تلقائي لأن خطه تعطل', `sub:${id}`);
@@ -919,7 +932,7 @@ function createApp() {
     notify(s.student_id, 'تمت الموافقة على اشتراكك ✅', `${s.title} — يبدي من ${s.start_date}`, `sub:${s.id}`);
     notifyParents(s.student_id, 'اشترك ابنكم/بنتكم بخط', s.title, 'sub');
     let payment = null;
-    if (s.auto_renew && s.payment_method_id) {
+    if (s.payment_method_id && !s.paid) {
       const fresh = db.get('SELECT * FROM subscriptions WHERE id=?', [s.id]);
       const line = db.get('SELECT * FROM lines WHERE id=?', [s.line_id]);
       payment = await chargeSubscription(fresh, line, 'first');
@@ -949,25 +962,6 @@ function createApp() {
       if (w) { notify(s.driver_id, 'انفتح مقعد — أكو طالب بالانتظار', 'وافق عليه من صفحة خطوطك', `sub:${w.id}`); notify(w.student_id, 'انفتح مقعد بالخط اللي تنتظره', s.title, `sub:${w.id}`); }
     }
     res.json({ ok: true });
-  }));
-
-  // السايق يأشر إنه استلم الفلوس (كاش). نخصم من رصيد التعويضات إذا الطالب عنده
-  app.post('/api/subscriptions/:id/pay', auth('driver'), wrap((req, res) => {
-    const s = subForDriver(req);
-    if (s.status !== 'active') fail(400, 'الاشتراك مو فعال');
-    if (s.paid) fail(400, 'مدفوع من قبل');
-    const student = db.get('SELECT wallet FROM users WHERE id=?', [s.student_id]);
-    const walletUsed = Math.min(student.wallet, s.price);
-    db.tx(() => {
-      if (walletUsed > 0) {
-        db.run('UPDATE users SET wallet = wallet - ? WHERE id=?', [walletUsed, s.student_id]);
-        db.run('INSERT INTO wallet_tx (user_id,amount,reason,ref) VALUES (?,?,?,?)', [s.student_id, -walletUsed, 'خصم من رصيد التعويض على الاشتراك', `sub:${s.id}`]);
-      }
-      db.run('INSERT INTO payments (subscription_id,amount,commission,wallet_used) VALUES (?,?,?,?)', [s.id, s.price - walletUsed, s.commission, walletUsed]);
-      db.run('UPDATE subscriptions SET paid=1 WHERE id=?', [s.id]);
-    });
-    notify(s.student_id, 'تم تسجيل دفعك', `${(s.price - walletUsed).toLocaleString('en')} د.ع${walletUsed ? ` (+ ${walletUsed.toLocaleString('en')} من رصيدك)` : ''}`, 'pay');
-    res.json({ ok: true, collected: s.price - walletUsed, wallet_used: walletUsed, commission: s.commission });
   }));
 
   app.get('/api/student/subscriptions', auth('student'), wrap((req, res) => res.json(studentSubs(req.user.id, req))));

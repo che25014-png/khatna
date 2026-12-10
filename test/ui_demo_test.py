@@ -48,11 +48,11 @@ def run():
         if 'خط التدريسيين' not in page.inner_text('#app'): errors.append('doctor home missing staff line')
         acc('07733333333'); wait_text('خطوط مقترحة'); shot('20_maryam_home')
         if 'خط التدريسيين' in page.inner_text('#app'): errors.append('student sees staff line')
-        page.locator('[data-line]', has_text='بنات').first.click(); wait_text('اختار نوع الاشتراك'); shot('21_line')
+        page.locator('[data-line]', has_text='بنات').first.click(); wait_text('اختار نوع الاشتراك'); page.wait_for_selector('input[name=card]'); shot('21_line')
         page.click('#sub'); wait_text('طلبات الخطوط'); shot('22_after_sub')
         page.click('#req'); page.wait_for_selector('#rf'); page.select_option('#rf select[name=university]', 'جامعة دجلة'); page.click('#rf button'); page.wait_for_timeout(700)
         acc('07802222222'); page.click('[data-go="#/d/lines"]'); wait_text('طلبات انضمام'); page.locator('[data-acc]').first.click(); page.wait_for_timeout(800)
-        page.locator('[data-pay]').first.click(); page.click('#ok'); page.wait_for_timeout(800); shot('23_driver2_paid')
+        wait_text('مدفوع 💳'); shot('23_driver2_paid')
 
         # رحلة مباشرة
         acc('07711111111'); wait_text('رحلة اليوم')
@@ -94,8 +94,7 @@ def run():
         page.locator('[data-cat=daily]').click(); wait_text('دوّر على خط'); page.wait_for_timeout(600); shot('56_search_daily_cat')
         page.click('[data-go="#/account"]'); wait_text('البطاقات'); page.click('#addCard'); page.wait_for_selector('#okc'); shot('57_add_card'); page.click('#okc'); page.wait_for_timeout(800)
         if '4444' not in page.inner_text('#app'): errors.append('card not listed')
-        page.click('[data-go="#/s/subs"]'); wait_text('فعّل التسديد التلقائي'); page.locator('[data-autopay]').first.click(); page.wait_for_selector('#okap'); page.click('#okap'); page.wait_for_timeout(1000)
-        wait_text('يتجدد تلقائياً'); shot('58_autopay_on')
+        page.click('[data-go="#/s/subs"]'); wait_text('يتجدد تلقائياً'); shot('58_autopay_on')  # الدفع بالبطاقة فقط: الاشتراك مدفوع ويتجدد
         panel(); page.click('[data-add="43200"]'); page.wait_for_timeout(4500); page.click('[data-dp=close]')
         page.click('#bellBtn'); page.wait_for_timeout(800); shot('59_renewed_notif')
         if 'تجدد اشتراكك' not in page.inner_text('#app'): errors.append('no renewal notification: ' + page.inner_text('#app')[:300])

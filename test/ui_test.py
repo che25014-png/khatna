@@ -79,7 +79,7 @@ def run():
         page.goto(BASE + '/#/d/lines'); wait_text('أضف خط جديد'); shot('22_driver_lines')
         page.goto(BASE + '/#/d/line-new'); page.wait_for_selector('#lf'); shot('23_line_form')
         page.goto(BASE + '/#/d/demand'); wait_text('طلبات الطلاب'); shot('24_demand')
-        page.goto(BASE + '/#/d/earnings'); wait_text('عمولة المسار'); shot('25_earnings')
+        page.goto(BASE + '/#/d/earnings'); wait_text('يوصلك من المسار'); shot('25_earnings')
 
         # الطالبة تتبع والخط بالطريق
         login('07711111111'); wait_text('الخط بالطريق'); shot('30_student_home_trip_started')
@@ -115,12 +115,12 @@ def run():
         login('07733333333'); wait_text('خطوط مقترحة'); shot('60_new_girl_home')
         page.goto(BASE + '/#/s/search'); wait_text('الأفضل تطابقاً')
         page.locator('[data-line]', has_text='بنات').first.click(); wait_text('اختار نوع الاشتراك')
-        page.click('#sub'); wait_text('طلبات الخطوط'); shot('61_after_subscribe')
+        page.wait_for_selector('input[name=card]'); page.click('#sub'); wait_text('طلبات الخطوط'); shot('61_after_subscribe')
 
         # السايقة توافق
         login('07802222222'); page.goto(BASE + '/#/d/lines'); wait_text('طلبات انضمام'); shot('70_driver2_requests')
         page.locator('[data-acc]').first.click(); page.wait_for_timeout(800); shot('71_driver2_accepted')
-        page.locator('[data-pay]').first.click(); page.click('#ok'); page.wait_for_timeout(800); shot('72_driver2_paid')
+        wait_text('مدفوع 💳'); shot('72_driver2_paid')
 
         # الطالبة تقيم
         login('07733333333'); page.goto(BASE + '/#/s/subs'); wait_text('فعّال')

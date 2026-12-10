@@ -60,9 +60,16 @@ function seedData(db, hashPassword, writeFile) {
 
   const today = new Date(Date.now() + 180 * 60000).toISOString().slice(0, 10);
   const end = new Date(Date.now() + 180 * 60000 + 29 * 86400000).toISOString().slice(0, 10);
-  db.run("INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status) VALUES (?,?,?,?,?,?,?,?,?,'active')", [L1, st1, 'monthly', 100000, 5000, today, end, 33.2585, 44.4045]);
-  const s2 = db.run("INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,paid) VALUES (?,?,?,?,?,?,?,?,?,'active',1)", [L1, st2, 'monthly', 100000, 5000, today, end, 33.2530, 44.3975]).id;
-  db.run('INSERT INTO payments (subscription_id,amount,commission) VALUES (?,100000,5000)', [s2]);
+  // الدفع بالبطاقة فقط: كل طالب عنده بطاقة تجريبية، والاشتراكات مدفوعة بالبطاقة وتتجدد تلقائياً
+  const card = (uid, last4) => db.run("INSERT INTO payment_methods (user_id,provider,token,brand,last4,exp_month,exp_year) VALUES (?,'demo',?,'mastercard',?,12,2029)", [uid, `demo_ok_seed_${uid}`, last4]).id;
+  const c1 = card(st1, '4444'), c2 = card(st2, '5100');
+  card(st3, '5200'); card(staff, '5300');
+  const sub = (sid, cid, lat, lng) => {
+    const id = db.run("INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,paid,auto_renew,payment_method_id,payer_id) VALUES (?,?,?,?,?,?,?,?,?,'active',1,1,?,?)", [L1, sid, 'monthly', 100000, 5000, today, end, lat, lng, cid, sid]).id;
+    db.run("INSERT INTO payments (subscription_id,amount,commission,method,provider_ref) VALUES (?,100000,5000,'card',?)", [id, `demo_seed_${id}`]);
+  };
+  sub(st1, c1, 33.2585, 44.4045);
+  sub(st2, c2, 33.2530, 44.3975);
   db.run('INSERT INTO line_requests (student_id,area,lat,lng,university,depart_time,plan) VALUES (?,?,?,?,?,?,?)', [st3, 'الدورة', 33.2610, 44.4080, 'جامعة النهرين', '08:00', 'monthly']);
   return { L1, staff, students: [st1, st2, st3], parent, drivers: dIds, pending: pend };
 }

@@ -49,6 +49,9 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     const B = r.data.token, idB = r.data.user.id;
     r = await reg({ role: 'student', name: 'مريم', phone: '07733333333', gender: 'female', university: 'الجامعة التكنولوجية', home_lat: 33.2610, home_lng: 44.4080 });
     const C = r.data.token;
+    // الدفع بالبطاقة فقط: كل راكب يضيف بطاقة ماستر قبل الاشتراك
+    const cardOf = async (t) => (await api.post('/api/payment-methods/demo', t, {})).data.id;
+    const cA = await cardOf(A), cB = await cardOf(B), cC = await cardOf(C);
     check('رقم مكرر مرفوض', (await reg({ role: 'student', name: 'xx', phone: '07711111111', gender: 'male' })).status === 409);
     check('رقم غلط مرفوض', (await reg({ role: 'student', name: 'xx', phone: '0123', gender: 'male' })).status === 400);
     check('ما يكدر يسجل أدمن', (await reg({ role: 'admin', name: 'xx', phone: '07799999999' })).status === 400);
@@ -122,22 +125,23 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('الطالب يوصله إشعار انفتح خط', (await notifs(A)).some((n) => n.kind === `line:${L4}`));
 
     // ── الاشتراك والعمولة 5% ──
-    r = await api.post('/api/subscriptions', B, { line_id: L2, plan: 'monthly' });
+    r = await api.post('/api/subscriptions', B, { line_id: L2, plan: 'monthly', payment_method_id: cB });
     check('الولد ما يشترك بخط البنات', r.status === 403);
-    r = await api.post('/api/subscriptions', A, { line_id: L1, plan: 'monthly' });
+    check('الاشتراك بدون بطاقة مرفوض (الدفع بالبطاقة فقط)', (await api.post('/api/subscriptions', A, { line_id: L1, plan: 'monthly' })).status === 400);
+    r = await api.post('/api/subscriptions', A, { line_id: L1, plan: 'monthly', payment_method_id: cA });
     check('اشتراك شهري → بانتظار السايق', r.status === 201 && r.data.status === 'pending' && r.data.end_date === '2027-01-04', r.data);
     check('عمولة المسار 5% من سعر الاشتراك', r.data.commission === 5000);
     const S_A = r.data.id;
-    check('اشتراك مكرر مرفوض', (await api.post('/api/subscriptions', A, { line_id: L1, plan: 'weekly' })).status === 409);
+    check('اشتراك مكرر مرفوض', (await api.post('/api/subscriptions', A, { line_id: L1, plan: 'weekly', payment_method_id: cA })).status === 409);
     check('السايق يوصله طلب الانضمام', (await notifs(D1)).some((n) => n.kind === `sub:${S_A}`));
     check('سايق ثاني ما يكدر يوافق', (await api.post(`/api/subscriptions/${S_A}/accept`, D2)).status === 404);
     r = await api.post(`/api/subscriptions/${S_A}/accept`, D1);
-    check('السايق يوافق', r.status === 200);
-    r = await api.post('/api/subscriptions', B, { line_id: L1, plan: 'weekly', pickup_lat: 33.2530, pickup_lng: 44.3975 });
+    check('السايق يوافق والمبلغ ينسحب من البطاقة', r.status === 200 && r.data.payment && r.data.payment.ok && r.data.payment.amount === 100000, r.data);
+    r = await api.post('/api/subscriptions', B, { line_id: L1, plan: 'weekly', pickup_lat: 33.2530, pickup_lng: 44.3975, payment_method_id: cB });
     const S_B = r.data.id;
     check('اشتراك أسبوعي 7 أيام وعمولته 5%', r.data.end_date === '2026-12-12' && r.data.commission === 1350, r.data);
     await api.post(`/api/subscriptions/${S_B}/accept`, D1);
-    r = await api.post('/api/subscriptions', C, { line_id: L1, plan: 'monthly' });
+    r = await api.post('/api/subscriptions', C, { line_id: L1, plan: 'monthly', payment_method_id: cC });
     check('الخط ممتلئ → قائمة انتظار', r.data.status === 'waitlist', r.data);
     const S_C = r.data.id;
     check('الموافقة على قائمة الانتظار والخط ممتلئ مرفوضة', (await api.post(`/api/subscriptions/${S_C}/accept`, D1)).status === 409);
@@ -203,8 +207,11 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('خط بديل للطالبة (خط البنات)', r.status === 200 && r.data.some((x) => x.id === L2), r.data.map((x) => x.id));
     r = await api.get(`/api/subscriptions/${S_B}/alternates?direction=return`, B);
     check('البديل للولد ما بيه خط بنات', !r.data.some((x) => x.id === L2));
-    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'daily', is_alternate: true });
+    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'daily', is_alternate: true, payment_method_id: cA });
     check('حجز يومي بالخط البديل تلقائي', r.status === 201 && r.data.status === 'active' && r.data.price === 7000 && r.data.commission === 350, r.data);
+    const altPay = db.get('SELECT * FROM payments WHERE subscription_id=?', [r.data.id]);
+    check('البديل انسدد بالبطاقة وانخصم رصيد التعويض أولاً', altPay && altPay.method === 'card' && altPay.wallet_used === creditCancel && altPay.amount === 7000 - creditCancel, altPay);
+    check('رصيد التعويض انصرف', (await api.get('/api/wallet', A)).data.balance === 0);
 
     // ── الخط ما اجه (بلاغ من الطالب) ──
     NOW = '2026-12-07T04:35:00Z'; // الاثنين 7:35 — قبل الموعد + 20 دقيقة
@@ -214,7 +221,7 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     r = await api.post('/api/missed', A, { subscription_id: S_A, direction: 'go' });
     check('الخط ما اجه → خصم تلقائي + بدائل', r.status === 200 && r.data.status === 'approved' && r.data.credit === creditCancel && Array.isArray(r.data.alternates), r.data);
     check('البلاغ المكرر مرفوض', (await api.post('/api/missed', A, { subscription_id: S_A, direction: 'go' })).status === 409);
-    check('رصيد التعويض تضاعف', (await api.get('/api/wallet', A)).data.balance === creditCancel * 2);
+    check('رصيد تعويض جديد ينضاف (ينخصم من التجديد الجاي)', (await api.get('/api/wallet', A)).data.balance === creditCancel);
     r = await api.get('/api/me', D1);
     check('عدد الرحلات الفايتة للسايق انحسب', r.data.driver.missed_count === 2, r.data.driver.missed_count);
     // بلاغ والسايق بادي الرحلة → يروح للإدارة
@@ -227,17 +234,12 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     await api.post(`/api/admin/missed/${openM.id}/approve`, AD);
     check('الإدارة توافق والطالب ياخذ تعويض', (await api.get('/api/wallet', B)).data.balance > Math.round(Math.round(27000 / 5) / 2));
 
-    // ── الدفع والعمولة ──
-    r = await api.post(`/api/subscriptions/${S_A}/pay`, D1);
-    check('الدفع يخصم من رصيد التعويض', r.status === 200 && r.data.wallet_used === creditCancel * 2 && r.data.collected === 100000 - creditCancel * 2 && r.data.commission === 5000, r.data);
-    check('رصيد الطالبة صار صفر', (await api.get('/api/wallet', A)).data.balance === 0);
-    check('دفع مرتين مرفوض', (await api.post(`/api/subscriptions/${S_A}/pay`, D1)).status === 400);
+    // ── الدفع والعمولة (بطاقة فقط) ──
+    check('ماكو تسجيل دفع كاش من السايق', (await api.post(`/api/subscriptions/${S_A}/pay`, D1)).status === 404);
     r = await api.get('/api/driver/earnings', D1);
-    check('السايق يشوف عمولة المسار المستحقة', r.data.commission_due === 5000 && r.data.unpaid.length === 1, r.data);
+    check('السايق يشوف حصته عند المسار بعد 5% وماكو عمولة كاش', r.data.card_net === 95000 + 25650 && r.data.payout_due === 120650 && r.data.commission_due === 0 && r.data.unpaid.length === 0, r.data);
     r = await api.get('/api/admin/stats', AD);
-    check('الإدارة تشوف أرباح العمولة', r.data.commission_earned === 5000 && r.data.commission_due === 5000, r.data);
-    await api.post('/api/admin/commissions/settle', AD, { driver_id: idD1, amount: 5000 });
-    check('تسديد العمولة', (await api.get('/api/driver/earnings', D1)).data.commission_due === 0);
+    check('الإدارة تشوف أرباح العمولة من البطاقة', r.data.commission_earned === 5000 + 1350 + 350 && r.data.card_collected > 0, r.data);
 
     // ── التقييم ──
     r = await api.post('/api/ratings', A, { line_id: L1, stars: 5, punctuality: 5, safety: 5, cleanliness: 4, comment: 'ممتاز' });
@@ -262,7 +264,7 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
 
     // ── العطل ──
     await api.post('/api/admin/holidays', AD, { date: '2026-12-10', title: 'عطلة رسمية' });
-    check('حجز يومي بيوم عطلة مرفوض', (await api.post('/api/subscriptions', B, { line_id: L3, plan: 'daily', start_date: '2026-12-10' })).status === 400);
+    check('حجز يومي بيوم عطلة مرفوض', (await api.post('/api/subscriptions', B, { line_id: L3, plan: 'daily', start_date: '2026-12-10', payment_method_id: cB })).status === 400);
 
     // ── تعديل وإغلاق الخط ──
     check('تقليل المقاعد أقل من المشتركين مرفوض', (await api.put(`/api/lines/${L1}`, D1, { seats: 1 })).status === 400);
@@ -304,7 +306,7 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     // ── التدريسيين (الدكاترة) والطلاب ──
     r = await reg({ role: 'student', rider_type: 'staff', name: 'د. أحمد', phone: '07766666666', gender: 'male', university: 'الجامعة التكنولوجية', home_lat: 33.2560, home_lng: 44.4000 });
     check('تسجيل دكتور/تدريسي', r.status === 201 && r.data.user.rider_type === 'staff', r.data);
-    const DR = r.data.token;
+    const DR = r.data.token, cDR = await cardOf(DR);
     r = await api.post('/api/lines', D3, { ...lineBody, depart_time: '08:00', seats: 7, audience: 'staff', price_monthly: 150000 });
     check('خط للتدريسيين فقط', r.status === 201 && r.data.audience === 'staff', r.data);
     const LS = r.data.id;
@@ -313,8 +315,8 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('الدكتور يشوف خط التدريسيين', r.data.best.some((x) => x.id === LS));
     r = await api.get('/api/student/match', B);
     check('الطالب ما يشوف خط التدريسيين', !r.data.best.some((x) => x.id === LS));
-    check('الطالب ما يكدر يشترك بخط التدريسيين', (await api.post('/api/subscriptions', B, { line_id: LS, plan: 'monthly' })).status === 403);
-    check('الدكتور يشترك بخط التدريسيين', (await api.post('/api/subscriptions', DR, { line_id: LS, plan: 'monthly' })).status === 201);
+    check('الطالب ما يكدر يشترك بخط التدريسيين', (await api.post('/api/subscriptions', B, { line_id: LS, plan: 'monthly', payment_method_id: cB })).status === 403);
+    check('الدكتور يشترك بخط التدريسيين', (await api.post('/api/subscriptions', DR, { line_id: LS, plan: 'monthly', payment_method_id: cDR })).status === 201);
 
     // ── رمز التحقق OTP ──
     r = await api.post('/api/auth/otp/request', null, { phone: '07711111111', purpose: 'login' });
@@ -414,11 +416,13 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('إشعار فشل السحب', (await notifs(G)).some((n) => n.title.includes('ما گدرنا نسحب')));
 
     // ولي الأمر يسدد اشتراك بنته ببطاقته
-    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'daily', is_alternate: true });
+    r = await api.post('/api/subscriptions', A, { line_id: L2, plan: 'daily', payment_method_id: cA });
     const S_A2 = r.data.id;
     const cardP = (await api.post('/api/payment-methods/demo', P, {})).data.id;
     r = await api.post(`/api/subscriptions/${S_A2}/autopay`, P, { payment_method_id: cardP });
-    check('ولي الأمر يفعّل التسديد التلقائي ببطاقته ويسدد', r.data.enabled && r.data.payment && r.data.payment.ok, r.data);
+    check('ولي الأمر يخلي بطاقته هي اللي تدفع', r.data.enabled && db.get('SELECT payer_id FROM subscriptions WHERE id=?', [S_A2]).payer_id !== idA, r.data);
+    r = await api.post(`/api/subscriptions/${S_A2}/accept`, D2);
+    check('الموافقة تسحب من بطاقة ولي الأمر', r.data.payment && r.data.payment.ok && (await notifs(P)).some((n) => n.title.includes('انسدد اشتراك')), r.data);
     check('البنت تتبلغ إن أبوها فعّل التسديد', (await notifs(A)).some((n) => n.title.includes('ولي أمرك فعّل')));
     check('ولي الأمر ما يكدر يستخدم بطاقة غيره', (await api.post(`/api/subscriptions/${S_A2}/autopay`, P, { payment_method_id: cardE })).status === 400);
     check('إيقاف التسديد التلقائي', (await api.post(`/api/subscriptions/${S_A2}/autopay`, A, { enabled: false })).data.enabled === false);
@@ -426,13 +430,19 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     check('حذف البطاقة يوقف التجديد المربوط بيها', r.data.stopped >= 1 && db.get('SELECT auto_renew FROM subscriptions WHERE id=?', [renewedE.id]).auto_renew === 0, r.data);
     r = await api.get('/api/admin/stats', AD);
     check('الإدارة تشوف مدفوعات البطاقة', r.data.card_collected > 0, r.data);
+    // البطاقة المرفوضة: 3 محاولات بأيام مختلفة وبعدها الاشتراك ينلغي ويفرغ المقعد
+    const S_G = db.get('SELECT id FROM subscriptions WHERE student_id=(SELECT id FROM users WHERE phone=?) ORDER BY id DESC', ['07790000003']).id;
+    for (const d of ['2027-01-14T07:00:00Z', '2027-01-15T07:00:00Z', '2027-01-16T07:00:00Z']) { NOW = d; await api.post('/api/admin/billing/run', AD); }
+    check('بعد 3 رفضات الاشتراك غير المدفوع ينلغي', db.get('SELECT status FROM subscriptions WHERE id=?', [S_G]).status === 'cancelled');
+    check('الطالب يتبلغ بالإلغاء', (await notifs(G)).some((n) => n.title.includes('انلغى اشتراكك')));
+    NOW = '2027-01-14T06:00:00Z';
 
 
     // ── حذف الحساب ──
     r = await reg({ role: 'student', name: 'حذف تجربة', phone: '07790000099', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
     const DEL = r.data.token, idDEL = r.data.user.id;
-    await api.post('/api/payment-methods/demo', DEL, {});
-    await api.post('/api/subscriptions', DEL, { line_id: L4, plan: 'daily', is_alternate: true });
+    const cDEL = await cardOf(DEL);
+    await api.post('/api/subscriptions', DEL, { line_id: L4, plan: 'daily', is_alternate: true, payment_method_id: cDEL });
     check('حذف الحساب يحتاج الرمز', (await api.del('/api/me', DEL)).status === 400);
     r = await call('DELETE', '/api/me', DEL, { password: '123456' });
     check('حذف الحساب', r.status === 200, r.data);
@@ -468,6 +478,7 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     // ── بالإنتاج بدون بوابة: الدفع بالبطاقة مطفي ──
     process.env.NODE_ENV = 'production';
     check('بالإنتاج البطاقات التجريبية مقفولة', (await api.post('/api/payment-methods/demo', A, {})).status === 404 && (await api.post('/api/payment-methods/session', A)).status === 503);
+    check('بالإنتاج بدون بوابة الاشتراك مقفول', (await api.post('/api/subscriptions', C, { line_id: L1, plan: 'daily', payment_method_id: cC })).status === 503);
     process.env.NODE_ENV = 'test';
 
     // ── انتهاء الاشتراك ──

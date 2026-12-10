@@ -37,7 +37,7 @@ const path = require('path');
   const today = new Date(Date.now() + 180 * 60000).toISOString().slice(0, 10);
   const end = new Date(Date.now() + 180 * 60000 + 364 * 86400000).toISOString().slice(0, 10);
   if (!db.get("SELECT id FROM subscriptions WHERE student_id=? AND line_id=? AND status='active'", [rider, line.id])) {
-    db.run("INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status) VALUES (?,?,?,?,?,?,?,?,?,'active')",
+    db.run("INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,paid) VALUES (?,?,?,?,?,?,?,?,?,'active',1)", // اشتراك مجاني للمراجعة (مدفوع)
       [line.id, rider, 'monthly', 100000, 5000, today, end, 33.2585, 44.4045]);
   }
   db.run('INSERT OR IGNORE INTO parent_links (parent_id,student_id) VALUES (?,?)', [parent, rider]);

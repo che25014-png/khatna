@@ -32,7 +32,7 @@
 💰 فلوسك محفوظة
 • إذا الخط ما اجه، ينضاف تعويض لرصيدك
 • خط بديل لليوم بضغطة
-• تسديد تلقائي بالبطاقة أو كاش للسايق
+• دفع آمن بالبطاقة (ماستر أو فيزا) مع تجديد تلقائي
 
 🚗 للسواق
 • اعرض خطك واستقبل طلبات الاشتراك
@@ -49,7 +49,7 @@ Al-Masar connects university students and staff with verified ride-line drivers 
 • Parent accounts to follow the trip, plus an SOS button
 • Every driver verified with ID, photo and car photo
 • Automatic credit when a line doesn't show up, and a one-tap backup line
-• Pay by card with auto-renewal, or cash to the driver
+• Secure card payments (Mastercard / Visa) with auto-renewal
 • For drivers: subscription requests, shortest pickup route, earnings ledger, and a map of rider demand
 
 ## كلمات البحث (App Store، 100 حرف، بدون مسافات بعد الفاصلة)
@@ -70,7 +70,7 @@ Al-Masar connects university students and staff with verified ride-line drivers 
 > Al-Masar connects university riders with ride-line drivers in Baghdad. Sign in with phone + password.
 > Rider: 07000000001 — Driver: 07000000002 — Parent: 07000000003 — Password: (from review-accounts)
 > To test live tracking: sign in as the driver, open "اليوم" (Today) and tap "ابدي الرحلة" (Start trip); then sign in as the rider and tap "تتبع الخط" (Track). Location is used only in the foreground, to show pickup points and the driver's position during a trip. Account deletion: حسابي (Account) → حذف حسابي نهائياً (Delete my account).
-> Card payments are disabled in this build; riders pay drivers in cash.
+> Riders pay for a real-world transport service by card (Mastercard/Visa) through a payment gateway; there are no digital goods. The review rider account already has an active, paid subscription so every feature can be tested.
 
 ## الصور
 - آيفون 6.9": `docs/store/screenshots/iphone-6.9/` (1320×2868)

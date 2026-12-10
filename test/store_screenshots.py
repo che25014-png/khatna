@@ -28,7 +28,7 @@ def run(device, vw, vh, scale):
         acc('07711111111'); pg.wait_for_selector('text=رحلة اليوم'); shot('home')
         pg.click('[data-go="#/s/search"]'); pg.wait_for_selector('text=الأفضل تطابقاً'); shot('smart-match')
         pg.locator('[data-line]').first.click(); pg.wait_for_selector('text=اختار نوع الاشتراك')
-        pg.click('[data-pay=card]'); pg.wait_for_timeout(500); shot('line-plans')
+        pg.wait_for_selector('input[name=card]'); pg.wait_for_timeout(300); shot('line-plans')
         # رحلة مباشرة مع تنبيه
         pg.evaluate("""async () => { const r = await fetch('/api/auth/login', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({phone:'07801111111', password:'123456'})}); const j = await r.json();
           await fetch('/api/trips/start', {method:'POST', headers:{'content-type':'application/json', authorization:'Bearer '+j.token}, body: JSON.stringify({line_id:1, direction:'go', lat:33.2470, lng:44.3890})}); }""")
