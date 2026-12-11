@@ -275,6 +275,8 @@ async function init() {
     'ALTER TABLE subscriptions ADD COLUMN renewed INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE subscriptions ADD COLUMN renewed_from INTEGER',
     'ALTER TABLE payments ADD COLUMN provider_ref TEXT',
+    // الجلسات صارت تنخزن كبصمة sha256 (64 حرف) — نمسح الجلسات القديمة غير المشفرة
+    'DELETE FROM sessions WHERE length(token) <> 64',
   ];
   for (const m of MIGRATIONS) { try { db.exec(m); } catch (e) { /* العمود موجود */ } }
   saveNow();
