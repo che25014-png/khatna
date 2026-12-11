@@ -1,0 +1,12 @@
+# يفحص المكتبات أسبوعياً ويفتح PR إذا طلعت ثغرة أو تحديث أمني
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: npm
+    directory: /mobile
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
