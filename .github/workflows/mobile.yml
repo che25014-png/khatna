@@ -306,4 +306,4 @@ jobs:
       - name: انتظار تسجيل الملف
         run: sleep 20
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
