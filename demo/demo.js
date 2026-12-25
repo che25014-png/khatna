@@ -109,10 +109,9 @@
   // ── السواقة التلقائية ──
   let autoDrive = store.get('almasar_demo_auto') !== '0';
   function setAuto(v) { autoDrive = v; store.set('almasar_demo_auto', v ? '1' : '0'); }
+  const driverTokens = {};
   function driverToken(driverId) {
-    let s = db.get('SELECT token FROM sessions WHERE user_id=? AND token LIKE ?', [driverId, 'demo-%']);
-    if (!s) { const token = 'demo-' + driverId + '-' + Math.random().toString(36).slice(2); db.run('INSERT INTO sessions (token,user_id) VALUES (?,?)', [token, driverId]); return token; }
-    return s.token;
+    return driverTokens[driverId] || (driverTokens[driverId] = app.issueSession(driverId));
   }
   let ticking = false;
   async function tick() {

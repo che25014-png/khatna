@@ -24,7 +24,7 @@ function demoCard(kind) {
 
 // يرجع { url } لصفحة البوابة حتى يضيف المستخدم بطاقته
 function createCardSession(userId, returnUrl) {
-  if (!enabled()) throw Object.assign(new Error('الدفع بالبطاقة مو متوفر حالياً — ادفع كاش للسايق'), { status: 503 });
+  if (!enabled()) throw Object.assign(new Error('الدفع بالبطاقة راح يتفعل قريباً'), { status: 503 });
   if (isDemo()) return { mode: 'demo' };
   const base = process.env.PAYMENT_CHECKOUT_URL;
   if (!base) throw Object.assign(new Error('بوابة الدفع مو مضبوطة بعد'), { status: 503 });

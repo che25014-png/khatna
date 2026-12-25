@@ -336,10 +336,15 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     r = await api.post('/api/auth/otp/request', null, { phone: '07788888888', purpose: 'register' });
     r = await api.post('/api/auth/otp/verify', null, { phone: '07788888888', code: r.data.dev_code, purpose: 'register' });
     check('تأكيد رقم جديد للتسجيل يطلع تذكرة', r.status === 200 && r.data.otp_ticket);
+    // قفل الدخول: 10 محاولات غلط تقفل الرقم، وتغيير الرمز بالـ OTP يفتحه
+    process.env.DISABLE_RATE_LIMIT = '0';
+    for (let i = 0; i < 10; i++) await api.post('/api/auth/login', null, { phone: '07722222222', password: 'wrong' });
+    check('10 محاولات غلط تقفل الدخول حتى بالرمز الصحيح', (await api.post('/api/auth/login', null, { phone: '07722222222', password: '123456' })).status === 429);
     r = await api.post('/api/auth/otp/request', null, { phone: '07722222222', purpose: 'reset' });
     r = await api.post('/api/auth/reset', null, { phone: '07722222222', code: r.data.dev_code, new_password: 'newpass1' });
     check('نسيت الرمز: تغيير بالـ OTP', r.status === 200 && r.data.token);
-    check('الدخول بالرمز الجديد', (await api.post('/api/auth/login', null, { phone: '07722222222', password: 'newpass1' })).status === 200);
+    check('الدخول بالرمز الجديد يفتح القفل', (await api.post('/api/auth/login', null, { phone: '07722222222', password: 'newpass1' })).status === 200);
+    process.env.DISABLE_RATE_LIMIT = '1';
     const B2 = (await api.post('/api/auth/login', null, { phone: '07722222222', password: 'newpass1' })).data.token;
 
     // ── إيقاف الحسابات ──
@@ -445,6 +450,31 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     NOW = '2027-01-14T06:00:00Z';
 
 
+    // ── تصليحات الفحص الشامل ──
+    {
+      r = await api.post('/api/lines', D3, { area: 'الدورة', university: 'جامعة النهرين', depart_time: '09:00', days: [0, 1, 2, 3, 4], seats: 3, price_monthly: 90000, price_daily: 5000 });
+      const LX = r.data.id;
+      r = await reg({ role: 'student', name: 'فحص', phone: '07790000050', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
+      const X = r.data.token, idX = r.data.user.id;
+      const bad = (await api.post('/api/payment-methods/demo', X, { kind: 'decline' })).data.id;
+      r = await api.post('/api/subscriptions', X, { line_id: LX, is_alternate: true, payment_method_id: bad });
+      check('الخط البديل ببطاقة مرفوضة ما ينحجز', r.status === 402 && (await api.get('/api/student/subscriptions', X)).data.length === 0, r.data);
+      const good = await cardOf(X);
+      const sx = (await api.post('/api/subscriptions', X, { line_id: LX, plan: 'monthly', payment_method_id: good })).data.id;
+      NOW = '2027-01-17T04:00:00Z'; // السايق وافق بعد 3 أيام
+      await api.post(`/api/subscriptions/${sx}/accept`, D3);
+      const row = db.get('SELECT * FROM subscriptions WHERE id=?', [sx]);
+      check('الموافقة المتأخرة ما تضيّع أيام الطالب', row.start_date === '2027-01-17' && row.end_date === '2027-02-15' && row.paid === 1, row);
+      db.run("UPDATE users SET live_lat=33.5, live_lng=44.9, live_at='2020-01-01 00:00:00' WHERE id=?", [idD3]);
+      r = await api.post('/api/trips/start', D3, { line_id: LX, direction: 'go' });
+      check('موقع السايق القديم ما ينحسب', r.data.route.start.lat !== 33.5 && (await api.get(`/api/track/${sx}`, X)).data.driver.live === null, r.data.route.start);
+      r = await api.post(`/api/trips/${r.data.trip.id}/noshow`, D3, { student_id: idX });
+      check('اللي ما موجود ينشال من الوقفات', r.data.route.stops.length === 0, r.data);
+      const due = (await api.get('/api/driver/earnings', D3)).data.payout_due;
+      check('تحويل أكثر من المستحق مرفوض', (await api.post('/api/admin/payouts', AD, { driver_id: idD3, amount: due + 1 })).status === 400);
+      NOW = '2027-01-14T06:00:00Z';
+    }
+
     // ── حذف الحساب ──
     r = await reg({ role: 'student', name: 'حذف تجربة', phone: '07790000099', gender: 'male', university: 'جامعة النهرين', home_lat: 33.2560, home_lng: 44.4010 });
     const DEL = r.data.token, idDEL = r.data.user.id;
@@ -454,6 +484,7 @@ const notifs = async (t) => (await api.get('/api/notifications', t)).data.items;
     r = await call('DELETE', '/api/me', DEL, { password: '123456' });
     check('حذف الحساب', r.status === 200, r.data);
     check('بعد الحذف الجلسة تنتهي', (await api.get('/api/me', DEL)).status === 401);
+    check('الحساب المحذوف ما يطلع بقائمة الإدارة', !(await api.get('/api/admin/users', AD)).data.some((u) => u.id === idDEL));
     check('الرقم يتحرر ويكدر يسجل من جديد', (await reg({ role: 'student', name: 'رجع', phone: '07790000099', gender: 'male' })).status === 201);
     const delRow = db.get('SELECT name, phone, home_lat FROM users WHERE id=?', [idDEL]);
     check('البيانات الشخصية انمسحت', delRow.name === 'حساب محذوف' && delRow.phone.startsWith('deleted-') && delRow.home_lat === null, delRow);

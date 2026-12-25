@@ -73,7 +73,7 @@ def run():
         page.click('[data-track]'); wait_text('تتبع الخط'); page.wait_for_timeout(800); shot('19_track_before')
 
         # السايق يبدي الرحلة
-        login('07801111111'); wait_text('صباح الخير'); shot('20_driver_today')
+        login('07801111111'); wait_text('هلا أبو محمد'); shot('20_driver_today')
         page.locator('[data-start][data-dir=go]').first.click(); wait_text('أقصر طريق', 8000); shot('21_driver_trip')
         trip_url = page.url
         page.goto(BASE + '/#/d/lines'); wait_text('أضف خط جديد'); shot('22_driver_lines')
@@ -101,7 +101,7 @@ def run():
         while page.locator('[data-picked]').count():
             page.locator('[data-picked]').first.click(); page.wait_for_timeout(700)
         shot('26_trip_all_picked')
-        page.click('#done'); page.click('#ok'); wait_text('صباح الخير'); shot('27_driver_after_trip')
+        page.click('#done'); page.click('#ok'); wait_text('هلا أبو محمد'); shot('27_driver_after_trip')
 
         # الإدارة
         login('07700000000', 'admin123'); wait_text('لوحة الإدارة'); shot('50_admin_dash')
