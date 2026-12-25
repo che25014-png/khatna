@@ -8,7 +8,7 @@
     "icons": "capacitor-assets generate --iconBackgroundColor #1b1b1b --iconBackgroundColorDark #1b1b1b --splashBackgroundColor #1b1b1b --splashBackgroundColorDark #1b1b1b"
   },
   "dependencies": {
-    "@capacitor/android": "8.6.3",
+    "@capacitor/android": "9.2.0",
     "@capacitor/core": "8.6.3",
     "@capacitor/ios": "8.6.3",
     "@capacitor/push-notifications": "8.1.3"
