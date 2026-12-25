@@ -315,8 +315,11 @@ function ensureTrip(lineId, date, direction) {
   return t;
 }
 
+// موقع السايق ينحسب بس إذا جديد (حتى ما نبين موقع قديم من رحلة سابقة)
+const DRIVER_LIVE_MS = 30 * 60000;
+const isFresh = (at, ms) => !!at && (Date.now() - Date.parse(String(at).replace(' ', 'T') + 'Z')) < ms;
 function stopPoint(s, req) {
-  const fresh = s.live_at && (Date.now() - Date.parse(String(s.live_at).replace(' ', 'T') + 'Z')) < 15 * 60000;
+  const fresh = isFresh(s.live_at, 15 * 60000);
   if (fresh && s.live_lat != null) return { lat: s.live_lat, lng: s.live_lng, src: 'live' };
   if (s.pickup_lat != null) return { lat: s.pickup_lat, lng: s.pickup_lng, src: 'pickup' };
   if (s.home_lat != null) return { lat: s.home_lat, lng: s.home_lng, src: 'home' };
@@ -330,7 +333,7 @@ function buildRoute(line, date, direction, req) {
   const lineStart = { lat: line.start_lat, lng: line.start_lng, label: line.area };
   const subs = activeSubsOn(line.id, date).filter((s) => {
     const a = attendanceOf(line.id, s.student_id, date, direction);
-    return !a || (a.status !== 'absent' && a.status !== 'arrived');
+    return !a || !['absent', 'arrived', 'no_show'].includes(a.status);
   });
   const stops = subs.map((s) => {
     const p = stopPoint(s, req);
@@ -338,7 +341,7 @@ function buildRoute(line, date, direction, req) {
       picked: (attendanceOf(line.id, s.student_id, date, direction) || {}).status === 'picked' } : null;
   }).filter(Boolean);
   const pending = stops.filter((s) => !s.picked);
-  const driverLoc = driver && driver.live_lat != null ? { lat: driver.live_lat, lng: driver.live_lng, label: 'السايق' } : null;
+  const driverLoc = driver && driver.live_lat != null && isFresh(driver.live_at, DRIVER_LIVE_MS) ? { lat: driver.live_lat, lng: driver.live_lng, label: 'السايق' } : null;
   let start, end;
   if (direction === 'go') { start = driverLoc || lineStart; end = uni; }
   else { start = driverLoc || uni; end = null; }
@@ -418,7 +421,13 @@ function stopAutopay(s, reason) {
   if (s.payer_id && s.payer_id !== s.student_id) notify(s.payer_id, 'توقف التسديد التلقائي', reason, 'pay');
 }
 // يسحب مبلغ اشتراك من البطاقة (بعد خصم رصيد التعويض). يرجع { ok, amount, wallet_used, error }
+const charging = new Set(); // يمنع السحب مرتين لنفس الاشتراك بنفس اللحظة
 async function chargeSubscription(s, line, reason) {
+  if (charging.has(s.id)) return { ok: false, error: 'الدفع جاري هسه' };
+  charging.add(s.id);
+  try { return await chargeOnce(s, line, reason); } finally { charging.delete(s.id); }
+}
+async function chargeOnce(s, line, reason) {
   const method = payerMethod(s);
   if (!method) return { ok: false, error: 'ماكو بطاقة مربوطة' };
   const student = db.get('SELECT wallet, name FROM users WHERE id=?', [s.student_id]);
@@ -640,7 +649,7 @@ function createApp() {
     return out;
   };
 
-  app.get('/api/meta', (req, res) => res.json({ universities: UNIVERSITIES, areas: AREAS, plans: PLAN_LABEL, audiences: AUDIENCE_LABEL, commission_rate: COMMISSION_RATE, today: todayStr(req), otp: otp.enabled(), require_otp: otp.required(), legal: LEGAL, support_email: process.env.SUPPORT_EMAIL || '', payments: gateway.enabled() }));
+  app.get('/api/meta', (req, res) => res.json({ universities: UNIVERSITIES, areas: AREAS, plans: PLAN_LABEL, audiences: AUDIENCE_LABEL, commission_rate: COMMISSION_RATE, today: todayStr(req), otp: otp.enabled(), require_otp: otp.required(), legal: LEGAL, support_email: process.env.SUPPORT_EMAIL || '', payments: gateway.enabled(), demo_accounts: process.env.NODE_ENV !== 'production' }));
   app.get('/api/health', (req, res) => { db.get('SELECT 1 AS x'); res.json({ ok: true, time: new Date().toISOString() }); });
 
   // ── الحسابات ──
@@ -727,6 +736,7 @@ function createApp() {
     try { otp.verify(db, phone, req.body?.code, 'reset'); } catch (e) { otpErr(e); }
     db.run('UPDATE users SET pass_hash=? WHERE id=?', [hashPassword(req.body.new_password), u.id]);
     db.run('DELETE FROM sessions WHERE user_id=?', [u.id]);
+    loginFails.delete(phone); // تأكد رقمه بالـ OTP، فنفتح قفل الدخول
     const token = issueSession(u.id);
     res.json({ token, user: meView(u) });
   }));
@@ -851,9 +861,9 @@ function createApp() {
   function validateLine(b, driver) {
     const out = {
       title: cleanStr(b.title, 80), area: cleanStr(b.area, 80), university: cleanStr(b.university, 80),
-      start_lat: num(b.start_lat), start_lng: num(b.start_lng), uni_lat: num(b.uni_lat), uni_lng: num(b.uni_lng),
+      start_lat: latOf(b.start_lat), start_lng: lngOf(b.start_lng), uni_lat: latOf(b.uni_lat), uni_lng: lngOf(b.uni_lng),
       depart_time: b.depart_time, return_time: b.return_time || null,
-      days: Array.isArray(b.days) ? b.days.map(Number).filter((x) => x >= 0 && x <= 6).join(',') : cleanStr(b.days || '0,1,2,3,4', 20),
+      days: [...new Set((Array.isArray(b.days) ? b.days : String(b.days || '0,1,2,3,4').split(',')).map(Number))].filter((x) => Number.isInteger(x) && x >= 0 && x <= 6).sort().join(','),
       seats: Number(b.seats), gender_policy: b.gender_policy || 'mixed', audience: b.audience || 'all',
       price_monthly: num(b.price_monthly), price_weekly: num(b.price_weekly), price_daily: num(b.price_daily),
     };
@@ -966,7 +976,7 @@ function createApp() {
     if (!['monthly', 'weekly', 'daily'].includes(b.plan)) fail(400, 'اختار نوع الاشتراك');
     const price = alternate ? (line.price_daily || dayValue(line, 'daily')) : priceFor(line, b.plan);
     if (!price) fail(400, 'هذا الخط ما بيه هذا النوع من الاشتراك');
-    if (!genderOk(line.gender_policy, req.user.gender)) fail(403, line.gender_policy === 'female' ? 'هذا الخط للبنات فقط' : 'هذا الخط للولد فقط');
+    if (!genderOk(line.gender_policy, req.user.gender)) fail(403, line.gender_policy === 'female' ? 'هذا الخط للبنات فقط' : 'هذا الخط للأولاد فقط');
     if (!audienceOk(line.audience, req.user.rider_type)) fail(403, line.audience === 'staff' ? 'هذا الخط للتدريسيين فقط' : 'هذا الخط للطلاب فقط');
     const t = todayStr(req);
     const start = alternate ? t : (isDate(b.start_date) ? b.start_date : t);
@@ -990,7 +1000,10 @@ function createApp() {
       'INSERT INTO subscriptions (line_id,student_id,plan,price,commission,start_date,end_date,pickup_lat,pickup_lng,status,is_alternate,auto_renew,payment_method_id,payer_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       [line.id, req.user.id, b.plan, price, commissionOf(price), start, end, pickupLat, pickupLng, status, alternate ? 1 : 0, renew, pm.id, req.user.id]
     );
-    if (status === 'active') { const ns = db.get('SELECT * FROM subscriptions WHERE id=?', [id]); await chargeSubscription(ns, line, 'first').then((r) => { if (!r.ok) failNotice(ns, line, r.error); }); }
+    if (status === 'active') { // الخط البديل لليوم: إذا البطاقة انرفضت ما ينحجز المقعد
+      const r = await chargeSubscription(db.get('SELECT * FROM subscriptions WHERE id=?', [id]), line, 'first');
+      if (!r.ok) { db.run('DELETE FROM subscriptions WHERE id=?', [id]); fail(402, `ما انحجز الخط البديل: ${r.error}`); }
+    }
     const msg = `${req.user.name} — ${PLAN_LABEL[b.plan]} (${price.toLocaleString('en')} د.ع)`;
     if (status === 'pending') notify(line.driver_id, 'طلب انضمام جديد', msg, `sub:${id}`);
     else if (status === 'active') notify(line.driver_id, 'راكب بديل لليوم', msg + ' — حجز تلقائي لأن خطه تعطل', `sub:${id}`);
@@ -1008,8 +1021,11 @@ function createApp() {
     approvedDriver(req);
     const s = subForDriver(req);
     if (!['pending', 'waitlist'].includes(s.status)) fail(400, 'هذا الطلب مو بانتظار الموافقة');
+    // إذا السايق تأخر بالموافقة، الفترة تبدي من اليوم حتى الطالب ياخذ أيامه كاملة
+    const t = todayStr(req);
+    if (s.plan !== 'daily' && s.start_date < t) { s.start_date = t; s.end_date = addDays(t, PLAN_DAYS[s.plan] - 1); }
     if (maxSeatsTaken(s.line_id, s.start_date, s.end_date, s.id) >= s.seats) fail(409, 'الخط ممتلئ بهذي الفترة');
-    db.run("UPDATE subscriptions SET status='active' WHERE id=?", [s.id]);
+    db.run("UPDATE subscriptions SET status='active', start_date=?, end_date=? WHERE id=?", [s.start_date, s.end_date, s.id]);
     notify(s.student_id, 'تمت الموافقة على اشتراكك ✅', `${s.title} — يبدي من ${s.start_date}`, `sub:${s.id}`);
     notifyParents(s.student_id, 'اشترك ابنكم/بنتكم بخط', s.title, 'sub');
     let payment = null;
@@ -1362,7 +1378,7 @@ function createApp() {
     res.json({
       line: { id: line.id, title: line.title, university: line.university, uni_lat: line.uni_lat, uni_lng: line.uni_lng, start_lat: line.start_lat, start_lng: line.start_lng, depart_time: line.depart_time, return_time: line.return_time },
       driver: { ...driverPublic(line.driver_id), phone: db.get('SELECT phone FROM users WHERE id=?', [line.driver_id]).phone,
-        live: active && driver.live_lat != null ? { lat: driver.live_lat, lng: driver.live_lng, at: driver.live_at } : null },
+        live: active && driver.live_lat != null && isFresh(driver.live_at, DRIVER_LIVE_MS) ? { lat: driver.live_lat, lng: driver.live_lng, at: driver.live_at } : null },
       student: { id: student.id, name: student.name, live: student.live_lat != null ? { lat: student.live_lat, lng: student.live_lng, at: student.live_at } : null,
         pickup: { lat: s.pickup_lat ?? student.home_lat, lng: s.pickup_lng ?? student.home_lng } },
       trip: active, direction: dir, attendance: att ? att.status : null,
@@ -1592,7 +1608,7 @@ function createApp() {
     const settled = db.get('SELECT COALESCE(SUM(amount),0) AS c FROM commission_settlements').c;
     const cashComm = db.get("SELECT COALESCE(SUM(commission),0) AS c FROM payments WHERE method='cash'").c;
     res.json({
-      students: c("SELECT COUNT(*) AS c FROM users WHERE role='student'"),
+      students: c("SELECT COUNT(*) AS c FROM users WHERE role='student' AND phone NOT LIKE 'deleted-%'"),
       parents: c("SELECT COUNT(*) AS c FROM users WHERE role='parent'"),
       drivers: c("SELECT COUNT(*) AS c FROM drivers WHERE status='approved'"),
       drivers_pending: c("SELECT COUNT(*) AS c FROM drivers WHERE status='pending'"),
@@ -1613,7 +1629,7 @@ function createApp() {
 
   app.get('/api/admin/drivers', auth('admin'), wrap((req, res) => {
     const st = ['pending', 'approved', 'rejected'].includes(req.query.status) ? req.query.status : 'pending';
-    res.json(db.all('SELECT u.id,u.name,u.phone,u.gender,u.created_at,d.* FROM drivers d JOIN users u ON u.id=d.user_id WHERE d.status=? ORDER BY u.id DESC', [st])
+    res.json(db.all("SELECT u.id,u.name,u.phone,u.gender,u.created_at,d.* FROM drivers d JOIN users u ON u.id=d.user_id WHERE d.status=? AND u.phone NOT LIKE 'deleted-%' ORDER BY u.id DESC", [st])
       .map((d) => ({ ...d, id_photo: `/api/files/id/${d.id}`, face_photo: `/api/files/face/${d.id}`, car_photo: `/api/files/car/${d.id}`,
         rating: d.rating_count ? Math.round((d.rating_sum / d.rating_count) * 10) / 10 : null })));
   }));
@@ -1687,6 +1703,8 @@ function createApp() {
     const did = Number(req.body?.driver_id), amount = Number(req.body?.amount);
     if (!db.get('SELECT user_id FROM drivers WHERE user_id=?', [did])) fail(404, 'السايق غير موجود');
     if (!Number.isInteger(amount) || amount <= 0) fail(400, 'المبلغ غير صحيح');
+    const due = driverMoney(did).payout_due;
+    if (amount > due) fail(400, `المبلغ أكثر من المستحق (${fmtIqd(Math.max(0, due))})`);
     db.run('INSERT INTO driver_payouts (driver_id,amount) VALUES (?,?)', [did, amount]);
     notify(did, 'وصلك تحويل من المسار 💰', `${fmtIqd(amount)} — فلوس الاشتراكات المدفوعة بالبطاقة`, 'payout');
     res.json({ ok: true });
@@ -1695,7 +1713,7 @@ function createApp() {
   app.get('/api/admin/users', auth('admin'), wrap((req, res) => {
     const q = `%${cleanStr(req.query.q, 40)}%`;
     const role = ['student', 'driver', 'parent', 'admin'].includes(req.query.role) ? req.query.role : null;
-    res.json(db.all(`SELECT id,role,rider_type,name,phone,gender,university,area,wallet,blocked,created_at FROM users WHERE (name LIKE ? OR phone LIKE ?) ${role ? 'AND role=?' : ''} ORDER BY id DESC LIMIT 200`,
+    res.json(db.all(`SELECT id,role,rider_type,name,phone,gender,university,area,wallet,blocked,created_at FROM users WHERE phone NOT LIKE 'deleted-%' AND (name LIKE ? OR phone LIKE ?) ${role ? 'AND role=?' : ''} ORDER BY id DESC LIMIT 200`,
       role ? [q, q, role] : [q, q]));
   }));
   app.post('/api/admin/users/:id/block', auth('admin'), wrap((req, res) => {

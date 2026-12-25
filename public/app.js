@@ -12,7 +12,7 @@ const store = {
 const S = {
   token: store.get('almasar_token') || null, route: '', hist: [],
   user: null, meta: null, unread: 0,
-  timers: [], watchId: null, maps: [],
+  timers: [], watchId: null, maps: [], nav: 0, onClose: null,
 };
 const app = document.getElementById('app');
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -22,10 +22,17 @@ const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US'));
 const iqd = (n) => `<span class="num">${fmt(n)}</span> د.ع`;
 const PLAN = { monthly: 'شهري', weekly: 'أسبوعي', daily: 'يومي' };
 const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-const GENDER_POLICY = { mixed: 'مختلط', female: 'بنات فقط', male: 'ولد فقط' };
+const GENDER_POLICY = { mixed: 'مختلط', female: 'بنات فقط', male: 'أولاد فقط' };
 const AUDIENCE = { all: 'طلاب وتدريسيين', students: 'طلاب فقط', staff: 'تدريسيين فقط' };
 const isRider = (r) => r === 'student' || r === 'staff';
 const imgUrl = (u) => (!u ? '' : DEMO ? DEMO.img(u) : `${API_BASE}${u}?t=${encodeURIComponent(S.token)}`);
+// صيغة العدد: طالب واحد / طالبين / 3 طلاب / 11 طالب
+const plural = (n, one, two, few, many) => (n === 1 ? one : n === 2 ? two : n % 100 >= 3 && n % 100 <= 10 ? `${n} ${few}` : `${n} ${many}`);
+const riders = (n) => plural(n, 'طالب واحد', 'طالبين', 'طلاب', 'طالب');
+const linesN = (n) => plural(n, 'خط واحد', 'خطين', 'خطوط', 'خط');
+const stopsN = (n) => plural(n, 'وقفة وحدة', 'وقفتين', 'وقفات', 'وقفة');
+// تاريخ السيرفر (UTC) بتوقيت بغداد
+const localTime = (at) => { const d = Date.parse(String(at || '').replace(' ', 'T') + 'Z'); return isNaN(d) ? String(at || '') : new Date(d + 180 * 60000).toISOString().slice(0, 16).replace('T', ' '); };
 const firstName = (n) => { const w = String(n || '').split(' '); return ['أبو', 'أم', 'د.', 'دكتور', 'م.'].includes(w[0]) && w[1] ? `${w[0]} ${w[1]}` : w[0]; };
 const curHash = () => (DEMO ? S.route : location.hash) || '';
 
@@ -41,10 +48,15 @@ async function api(method, url, body) {
   let data = null;
   try { data = await res.json(); } catch (e) { /* فارغ */ }
   if (res.status === 401 && S.token && !url.includes('/auth/')) { logout(true); throw new Error('انتهت الجلسة'); }
-  if (!res.ok) throw new Error((data && data.error) || 'صار خطأ، حاول مرة ثانية');
+  if (!res.ok) throw Object.assign(new Error((data && data.error) || 'صار خطأ، حاول مرة ثانية'), { status: res.status });
   return data;
 }
-const GET = (u) => api('GET', u);
+// إذا المستخدم انتقل لصفحة ثانية قبل ما يوصل الجواب، نوقف الصفحة القديمة حتى ما ترسم فوق الجديدة
+const STALE = new Promise(() => {});
+const GET = (u) => {
+  const n = S.nav;
+  return api('GET', u).then((r) => (n === S.nav ? r : STALE), (e) => { if (n !== S.nav) return STALE; throw e; });
+};
 const POST = (u, b) => api('POST', u, b || {});
 
 let toastT;
@@ -55,17 +67,20 @@ function toast(msg, err = false) {
 }
 // تشغيل أكشن مع رسالة خطأ
 async function act(btn, fn, okMsg) {
+  const n = S.nav;
+  let r;
   if (btn) btn.disabled = true;
-  try { const r = await fn(); if (okMsg) toast(okMsg); return r; }
+  try { r = await fn(); if (okMsg) toast(okMsg); }
   catch (e) { toast(e.message, true); }
   finally { if (btn) btn.disabled = false; }
+  return n === S.nav ? r : STALE;
 }
 
 function go(route) {
   if (DEMO) { if (S.route !== route) S.hist.push(S.route); S.route = route; render(); window.scrollTo(0, 0); return; }
   if (location.hash === route) render(); else location.hash = route;
 }
-function back() { if (DEMO) { S.route = S.hist.pop() || ''; render(); return; } history.back(); }
+function back() { if (DEMO) { S.route = S.hist.pop() || ''; render(); return; } if (history.length > 1) history.back(); else go(S.user ? homeOf(S.user.role) : '#/login'); }
 function every(ms, fn) { S.timers.push(setInterval(fn, ms)); }
 function stopAll() {
   S.timers.forEach(clearInterval); S.timers = [];
@@ -105,6 +120,7 @@ function fileToDataUrl(file, max = 1100) {
 
 // ───────────── المودال ─────────────
 function openModal(html, bind) {
+  closeModal();
   const m = $('#modal');
   m.innerHTML = `<div class="sheet"><div class="grab"></div>${html}</div>`;
   m.hidden = false;
@@ -112,12 +128,17 @@ function openModal(html, bind) {
   $$('[data-close]', m).forEach((b) => (b.onclick = closeModal));
   if (bind) bind(m);
 }
-function closeModal() { const m = $('#modal'); if (m) { m.hidden = true; m.innerHTML = ''; } }
+function closeModal() {
+  const m = $('#modal'), f = S.onClose; S.onClose = null;
+  if (m) { m.hidden = true; m.innerHTML = ''; }
+  if (f) f();
+}
 function confirmBox(title, body, okText = 'تأكيد', danger = false) {
   return new Promise((resolve) => {
     openModal(`<h2>${esc(title)}</h2>${body ? `<p class="muted">${esc(body)}</p>` : ''}
       <div class="btns"><button class="btn ghost" data-close>رجوع</button><button class="btn ${danger ? 'danger fill' : 'dark'}" id="ok">${esc(okText)}</button></div>`,
-    (m) => { $('#ok', m).onclick = () => { closeModal(); resolve(true); }; $$('[data-close]', m).forEach((b) => (b.onclick = () => { closeModal(); resolve(false); })); });
+    (m) => { $('#ok', m).onclick = () => { resolve(true); closeModal(); }; });
+    S.onClose = () => resolve(false);
   });
 }
 
@@ -152,7 +173,7 @@ function shell(title, body, opts = {}) {
   app.innerHTML = `
     <header class="top">
       ${opts.back ? `<button class="back" id="backBtn" aria-label="رجوع">→</button>` : ''}
-      <div class="title">${opts.brand ? '<span class="brandmark"><i></i>المسار</span>' : esc(title)}</div>
+      <div class="title">${opts.brand || !title ? '<span class="brandmark"><i></i>المسار</span>' : esc(title)}</div>
       ${S.user ? `<button class="bell" id="bellBtn" aria-label="الإشعارات">${svg('bell')}${S.unread ? `<span class="dot">${S.unread > 9 ? '9+' : S.unread}</span>` : ''}</button>` : ''}
     </header>
     ${opts.raw ? body : `<main class="page">${body}</main>`}
@@ -171,7 +192,8 @@ function setBadge() {
 async function refreshUnread() {
   if (!S.token) return;
   try {
-    const n = await GET('/api/notifications');
+    const n = await api('GET', '/api/notifications');
+    if (!S.token) return;
     if (n.unread !== S.unread) { S.unread = n.unread; setBadge(); }
     if (S.lastNotif == null) { S.lastNotif = n.items.length ? n.items[0].id : 0; return; }
     const fresh = n.items.filter((x) => x.id > S.lastNotif && !x.read);
@@ -335,11 +357,11 @@ function screenLogin() {
       </form>
       <div class="btns"><button class="btn ghost sm" id="otpLogin">دخول برمز تحقق</button><button class="btn ghost sm" id="forgot">نسيت الرمز؟</button></div>
       <button class="btn block" data-go="#/register">ما عندي حساب — سجّل جديد</button>
-      <details class="card tight small" ${DEMO ? 'open' : ''}><summary class="muted">حسابات تجريبية ${DEMO ? '— اضغط على أي واحد' : '(بعد تشغيل npm run seed)'}</summary>
+      ${DEMO || (S.meta && S.meta.demo_accounts) ? `<details class="card tight small" ${DEMO ? 'open' : ''}><summary class="muted">حسابات تجريبية ${DEMO ? '— اضغط على أي واحد' : '(بعد تشغيل npm run seed)'}</summary>
         <div class="stack" style="margin-top:8px">
           ${[['طالبة', '07711111111'], ['طالبة جديدة', '07733333333'], ['دكتور', '07755500000'], ['ولي أمر', '07744444444'], ['سايق', '07801111111'], ['الإدارة', '07700000000', 'admin123']]
             .map(([l, p, pw]) => `<button type="button" class="btn sm ghost" data-demo="${p}" data-pw="${pw || '123456'}">${l}: <span class="num">${p}</span></button>`).join('')}
-        </div></details>
+        </div></details>` : ''}
     </main>`;
   $$('[data-go]').forEach((b) => (b.onclick = () => go(b.dataset.go)));
   const f = $('#f');
@@ -393,8 +415,9 @@ function otpFlow(phone, purpose) {
     POST('/api/auth/otp/request', { phone, purpose }).then((r) => {
       openModal(`<h2>أكّد رقمك</h2><p class="small muted">دزينا رمز على <span class="num">${esc(phone)}</span>${r.dev_code ? ` — وضع التجربة: ${r.dev_code}` : ''}</p>
         <input id="oc" inputmode="numeric" maxlength="6" style="letter-spacing:6px;text-align:center;font-weight:800"><button class="btn primary block" id="ok">تأكيد</button>`, (m) => {
-        $('#ok', m).onclick = (e) => act(e.target, async () => { const v = await POST('/api/auth/otp/verify', { phone, code: $('#oc', m).value, purpose }); closeModal(); resolve(v.otp_ticket); });
+        $('#ok', m).onclick = (e) => act(e.target, async () => { const v = await POST('/api/auth/otp/verify', { phone, code: $('#oc', m).value, purpose }); resolve(v.otp_ticket); closeModal(); });
       });
+      S.onClose = () => reject(new Error('لازم تأكد رقمك حتى يكمل التسجيل'));
     }).catch(reject);
   });
 }
@@ -429,7 +452,7 @@ function screenRegister() {
       </form>`, { back: '#/login', noTabs: true });
     const f = $('#f');
     // نحافظ على المكتوب عند إعادة الرسم
-    Object.entries(st.vals || {}).forEach(([k, v]) => { if (f[k] && f[k].type !== 'file') f[k].value = v; });
+    Object.entries(st.vals || {}).forEach(([k, v]) => { if (!f[k] || f[k].type === 'file') return; if (f[k].type === 'checkbox') f[k].checked = true; else f[k].value = v; });
     const save = () => { st.vals = Object.fromEntries(new FormData(f)); };
     $$('[data-role]').forEach((b) => (b.onclick = () => { save(); st.role = b.dataset.role; draw(); }));
     $$('[data-g]').forEach((b) => (b.onclick = () => { st.gender = b.dataset.g; $$('[data-g]').forEach((x) => x.classList.toggle('on', x === b)); }));
@@ -438,9 +461,9 @@ function screenRegister() {
       try { st.photos[inp.dataset.photo] = await fileToDataUrl(file); save(); draw(); } catch (e) { toast(e.message, true); }
     }));
     if (isRider(st.role)) {
-      const picker = mapPicker($('#homeMap'), st.home, (p) => (st.home = p));
-      if (f.area) f.area.onchange = () => { const a = meta.areas.find((x) => x.name === f.area.value); if (a && !st.home) { st.home = { lat: a.lat, lng: a.lng }; picker.set(st.home); } };
-      $('#myLoc').onclick = (e) => act(e.target, async () => { st.home = await getPos(); picker.set(st.home); }, 'تم تحديد موقعك');
+      const picker = mapPicker($('#homeMap'), st.home, (p) => { st.home = p; st.homePicked = true; });
+      if (f.area) f.area.onchange = () => { const a = meta.areas.find((x) => x.name === f.area.value); if (a && !st.homePicked) { st.home = { lat: a.lat, lng: a.lng }; picker.set(st.home); } };
+      $('#myLoc').onclick = (e) => act(e.target, async () => { st.home = await getPos(); st.homePicked = true; picker.set(st.home); }, 'تم تحديد موقعك');
     }
     f.onsubmit = (e) => {
       e.preventDefault();
@@ -514,7 +537,7 @@ async function addCardFlow(after) {
     <div class="card warn small">نسخة تجربة: ما تنكتب أي بطاقة حقيقية، ولا ينسحب أي فلوس.</div>
     <p class="small muted">بالنسخة الحقيقية تنفتح صفحة الدفع الآمنة مال المصرف، تكتب بيها بطاقتك (ماستر أو فيزا). المسار ما يشوف رقم البطاقة، ويحفظ بس آخر 4 أرقام.</p>
     <button class="btn primary block" id="okc">💳 أضف بطاقة ماستر تجريبية •••• 4444</button>
-    <button class="btn ghost block" id="badc">بطاقة تجريبية مرفوضة •••• 0002 (حتى تجرب الفشل)</button>`, (m) => {
+    <button class="btn ghost block" id="badc">بطاقة تجريبية مرفوضة •••• 0002</button>`, (m) => {
     $('#okc', m).onclick = (e) => act(e.target, async () => { const c = await POST('/api/payment-methods/demo', {}); closeModal(); if (after) after(c); }, 'انضافت البطاقة ✓');
     $('#badc', m).onclick = (e) => act(e.target, async () => { const c = await POST('/api/payment-methods/demo', { kind: 'decline' }); closeModal(); if (after) after(c); }, 'انضافت البطاقة');
   });
@@ -591,6 +614,9 @@ async function screenStudentHome() {
     else if (active.trip_status === 'started') status = `<span class="pulse"></span> الخط بالطريق ${dir === 'go' ? 'إلك' : '(رجعة)'}`;
     else if (active.trip_status === 'cancelled') { status = 'السايق لغى الرحلة — انضافلك تعويض'; cls = 'bad'; }
     else if (active.trip_status === 'missed' || (active.missed_report && active.missed_report.status === 'approved')) { status = 'الخط ما اجه — انضافلك تعويض'; cls = 'bad'; }
+    else if (active.trip_status === 'completed') status = 'الرحلة خلصت';
+    if (active.attendance === 'picked') status = `<span class="pulse"></span> إنت بالخط ${dir === 'go' ? '— للجامعة' : '— للبيت'}`;
+    if (active.attendance === 'no_show') status = 'السايق وصل وما لگاك — اتصل بيه';
     if (active.attendance === 'arrived') status = `وصلت ${dir === 'go' ? 'الجامعة' : 'البيت'} ✓`;
     const canArrive = ['picked'].includes(active.attendance) || (active.trip_status === 'started' && active.attendance !== 'arrived') || (active.trip_status === 'completed' && active.attendance !== 'arrived' && active.attendance !== 'absent');
     const broken = cls === 'bad';
@@ -620,7 +646,7 @@ async function screenStudentHome() {
       ${!subs.length ? `<div class="card hl stack"><h2>ما عندك خط بعد</h2><p class="muted">اخترنالك خطوط حسب مكان بيتك وجامعتك. اختار واحد واشترك.</p></div>` : ''}
       ${subs.length && !todays.length && !pending.length ? '<div class="card"><p class="muted">ماكو رحلة إلك اليوم.</p></div>' : ''}
       <div class="section-title"><h2>أصناف الخطوط</h2></div>
-      <div class="cats">${cats.map((c) => `<button class="cat" data-cat="${c.p}"><b>${PLAN[c.p]}</b><span>${c.count} ${c.count === 1 ? 'خط' : 'خطوط'}</span><span class="small">${c.min ? `يبدي من <span class="num">${fmt(c.min)}</span>` : '—'}</span></button>`).join('')}</div>
+      <div class="cats">${cats.map((c) => `<button class="cat" data-cat="${c.p}"><b>${PLAN[c.p]}</b><span>${c.count ? linesN(c.count) : 'ماكو خط'}</span><span class="small">${c.min ? `يبدي من <span class="num">${fmt(c.min)}</span>` : '—'}</span></button>`).join('')}</div>
       <div class="section-title"><h2>خطوط مقترحة إلك</h2><button class="btn sm ghost" data-go="#/s/search">الكل</button></div>
       <div class="chips">${[['best', 'الأفضل تطابقاً'], ['nearest', 'الأقرب'], ['cheapest', 'الأرخص'], ['available', 'المتوفر']].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
       ${list.length ? list.slice(0, 3).map((l) => lineCard(l)).join('') : empty('🚐', 'ماكو خطوط مناسبة حالياً')}
@@ -682,7 +708,7 @@ function requestSheet() {
       const v = Object.fromEntries(new FormData(f));
       act(f.querySelector('button'), async () => {
         const r = await POST('/api/requests', { ...v, max_price: v.max_price ? Number(v.max_price) : null, girls_only: !!v.girls_only });
-        closeModal(); toast(r.group_count > 1 ? `وصل طلبك — أكو ${r.group_count} طلاب يريدون نفس الخط` : 'وصل طلبك، راح نبلغك أول ما ينفتح خط');
+        closeModal(); toast(r.group_count > 1 ? `وصل طلبك — ${riders(r.group_count)} يريدون نفس الخط` : 'وصل طلبك، راح نبلغك أول ما ينفتح خط');
       });
     };
   });
@@ -841,7 +867,7 @@ async function screenSubs() {
     <div class="section-title"><h2>طلبات الخطوط</h2><button class="btn sm dark" id="req">طلب جديد</button></div>
     ${reqs.length ? reqs.map((r) => `<div class="card stack">
       <div class="row between"><b>${esc(r.area)} ← ${esc(r.university)}</b>${r.status === 'fulfilled' ? '<span class="tag green">انفتح خط</span>' : '<span class="tag amber">ينتظر</span>'}</div>
-      <div class="meta"><span>الساعة <b class="num">${esc(r.depart_time)}</b></span><span>${PLAN[r.plan]}</span>${r.status === 'open' ? `<span>وياك <b>${r.waiting_with}</b> طلاب ينتظرون</span>` : ''}</div>
+      <div class="meta"><span>الساعة <b class="num">${esc(r.depart_time)}</b></span><span>${PLAN[r.plan]}</span>${r.status === 'open' ? `<span>${r.waiting_with > 1 ? `وياك <b>${riders(r.waiting_with - 1)}</b>` : 'إنت أول واحد يطلبه'}</span>` : ''}</div>
       <div class="row" style="gap:6px">${r.line ? `<button class="btn sm primary" data-line="${r.line.id}">شوف الخط</button>` : ''}<button class="btn sm ghost" data-delreq="${r.id}">احذف</button></div>
     </div>`).join('') : '<p class="muted small">ما عندك طلبات.</p>'}`);
   bindLineCards();
@@ -850,7 +876,7 @@ async function screenSubs() {
   $$('[data-rate]').forEach((b) => (b.onclick = () => rateSheet(Number(b.dataset.rate), screenSubs)));
   $$('[data-alt]').forEach((b) => (b.onclick = () => go(`#/alt/${b.dataset.alt}/${b.dataset.dir}`)));
   bindAutopay(subs, screenSubs);
-  $$('[data-cancel]').forEach((b) => (b.onclick = async () => { if (await confirmBox('إلغاء الاشتراك؟', 'المقعد راح ينعطي لغيرك.', 'ألغي', true)) act(b, () => POST(`/api/subscriptions/${b.dataset.cancel}/cancel`), 'انلغى').then(screenSubs); }));
+  $$('[data-cancel]').forEach((b) => (b.onclick = async () => { if (await confirmBox('إلغاء الاشتراك؟', (subs.find((x) => x.id == b.dataset.cancel) || {}).paid ? 'المقعد راح ينعطي لغيرك. المبلغ المدفوع ما يرجع تلقائياً، وأي استرجاع تقرره الإدارة.' : 'المقعد راح ينعطي لغيرك.', 'ألغي', true)) act(b, () => POST(`/api/subscriptions/${b.dataset.cancel}/cancel`), 'انلغى').then(screenSubs); }));
   $$('[data-delreq]').forEach((b) => (b.onclick = () => act(b, () => api('DELETE', `/api/requests/${b.dataset.delreq}`), 'انحذف').then(screenSubs)));
   $('#req').onclick = requestSheet;
 }
@@ -906,9 +932,11 @@ async function screenTrack(subId) {
     const t = data.trip, ms = data.my_stop;
     let head;
     if (data.attendance === 'arrived') head = `<div class="card good"><h2>وصل${role === 'parent' ? '/ت' : 'ت'} بالسلامة ✓</h2></div>`;
+    else if (data.attendance === 'absent') head = `<div class="card"><h2>مسجّل غياب بهذي الرحلة</h2></div>`;
+    else if (data.attendance === 'no_show') head = `<div class="card warn"><h2>السايق وصل وما لگى الراكب</h2><p>اتصل بالسايق حتى تتفاهمون.</p></div>`;
     else if (!t) head = `<div class="card"><h2>الخط ما تحرك بعد</h2><p class="muted">موعد ${data.direction === 'go' ? 'الذهاب' : 'الرجعة'}: <span class="num">${esc(data.direction === 'go' ? data.line.depart_time : data.line.return_time)}</span> — الصفحة تتحدث تلقائياً</p></div>`;
     else if (data.attendance === 'picked') head = `<div class="card hl"><div class="status-line"><span class="pulse"></span>${role === 'parent' ? 'صاعد/ة بالخط' : 'إنت بالخط'} — بالطريق ${data.direction === 'go' ? 'للجامعة' : 'للبيت'}</div></div>`;
-    else if (ms) head = `<div class="card hl"><div class="row between"><div><div class="status-line"><span class="pulse"></span>الخط جاي</div><p class="muted small">${data.stops_before_me ? `قبلك ${data.stops_before_me} ${data.stops_before_me === 1 ? 'طالب' : 'طلاب'}` : 'إنت الجاي'}</p></div><div style="text-align:center"><div style="font-size:30px;font-weight:800" class="num">${ms.eta_min}</div><div class="small muted">دقيقة تقريباً</div></div></div></div>`;
+    else if (ms) head = `<div class="card hl"><div class="row between"><div><div class="status-line"><span class="pulse"></span>الخط جاي</div><p class="muted small">${data.stops_before_me ? `${role === 'parent' ? 'قبله' : 'قبلك'} ${riders(data.stops_before_me)}` : role === 'parent' ? 'هو الجاي' : 'إنت الجاي'}</p></div><div style="text-align:center"><div style="font-size:30px;font-weight:800" class="num">${ms.eta_min}</div><div class="small muted">دقيقة تقريباً</div></div></div></div>`;
     else head = `<div class="card"><div class="status-line"><span class="pulse"></span>الرحلة بالطريق</div></div>`;
     const d = data.driver;
     $('#tinfo').innerHTML = `${head}
@@ -919,7 +947,7 @@ async function screenTrack(subId) {
       </div>
       ${role === 'student' ? `<div class="btns">
         <button class="btn ${sharing ? 'dark' : ''}" id="share">${sharing ? '📍 موقعك يتشارك' : '📍 شارك موقعي'}</button>
-        ${data.attendance !== 'arrived' ? `<button class="btn primary" id="arrive">✓ وصلت</button>` : '<span></span>'}
+        ${data.trip && data.attendance !== 'arrived' ? `<button class="btn primary" id="arrive">✓ وصلت</button>` : '<span></span>'}
       </div>
       <button class="sos" id="sos">🚨 طوارئ</button>` : ''}
       ${data.driver.live ? `<p class="small muted">آخر تحديث لموقع السايق: ${ago(data.driver.live.at)}</p>` : ''}`;
@@ -950,7 +978,7 @@ async function screenTrack(subId) {
 function ago(at) {
   if (!at) return '';
   const s = Math.max(0, Math.round((Date.now() - Date.parse(String(at).replace(' ', 'T') + 'Z')) / 1000));
-  if (s < 60) return 'هسه'; if (s < 3600) return `قبل ${Math.round(s / 60)} دقيقة`; return `قبل ${Math.round(s / 3600)} ساعة`;
+  if (s < 60) return 'هسه'; if (s < 3600) return `قبل ${plural(Math.floor(s / 60), 'دقيقة', 'دقيقتين', 'دقايق', 'دقيقة')}`; if (s < 86400) return `قبل ${plural(Math.floor(s / 3600), 'ساعة', 'ساعتين', 'ساعات', 'ساعة')}`; return `قبل ${plural(Math.floor(s / 86400), 'يوم', 'يومين', 'أيام', 'يوم')}`;
 }
 
 async function screenAlternates(subId, dir) {
@@ -980,7 +1008,7 @@ async function screenWallet() {
   shell('رصيد التعويض', `
     <div class="stat brand"><div class="k">رصيدك</div><div class="v">${iqd(w.balance)}</div></div>
     <p class="small muted">إذا الخط ما اجه أو السايق لغى الرحلة، تنضاف قيمة الرحلة لرصيدك وتروح للخط البديل لليوم. إذا ما حجزت بديل، تنخصم من دفعتك الجاية.</p>
-    <div class="card list">${w.tx.length ? w.tx.map((t) => `<div class="item"><div class="grow"><b>${esc(t.reason)}</b><div class="small muted num">${esc(t.created_at)}</div></div><b class="num" style="color:${t.amount > 0 ? 'var(--green)' : 'var(--red)'}">${t.amount > 0 ? '+' : ''}${fmt(t.amount)}</b></div>`).join('') : '<p class="muted">ماكو حركات.</p>'}</div>`, { back: true });
+    <div class="card list">${w.tx.length ? w.tx.map((t) => `<div class="item"><div class="grow"><b>${esc(t.reason)}</b><div class="small muted num">${esc(localTime(t.created_at))}</div></div><b class="num" style="color:${t.amount > 0 ? 'var(--green)' : 'var(--red)'}">${t.amount > 0 ? '+' : ''}${fmt(t.amount)}</b></div>`).join('') : '<p class="muted">ماكو حركات.</p>'}</div>`, { back: true });
 }
 
 // ───────────── السايق ─────────────
@@ -1012,7 +1040,7 @@ async function screenDriverToday() {
     </div>`;
   };
   shell('', `
-    <div class="row between"><div><h1>صباح الخير ${esc(firstName(S.user.name))}</h1><p class="muted small num">${t.date}</p></div><span class="verified">✓ موثّق</span></div>
+    <div class="row between"><div><h1>هلا ${esc(firstName(S.user.name))}</h1><p class="muted small num">${t.date}</p></div><span class="verified">✓ موثّق</span></div>
     ${t.lines.length ? t.lines.map((l) => `<section class="card stack">
       <div class="row between"><h2>${esc(l.title)}</h2>${l.runs_today ? '' : '<span class="tag">ما يشتغل اليوم</span>'}</div>
       ${Object.entries(l.directions).map(([dir, x]) => dirBlock(l, dir, x)).join('')}
@@ -1031,7 +1059,7 @@ async function screenDriverToday() {
     <p class="small muted">الطلاب ياخذون تعويض تلقائي ينخصم من اشتراكهم الجاي، ويطلعلهم خط بديل. حاول تقلل الإلغاء لأن يأثر على ظهورك بالبحث.</p>
     <select id="rs"><option>السيارة عاطلة</option><option>ظرف صحي</option><option>ظرف عائلي</option><option>زحام / قطع طريق</option></select>
     <div class="btns"><button class="btn ghost" data-close>رجوع</button><button class="btn danger fill" id="ok">ألغي الرحلة</button></div>`, (m) => {
-    $('#ok', m).onclick = (e) => act(e.target, async () => { const r = await POST('/api/trips/cancel', { line_id: Number(b.dataset.cancel), direction: b.dataset.dir, reason: $('#rs', m).value }); closeModal(); toast(`انلغت — انعوّض ${r.affected} طالب`); screenDriverToday(); });
+    $('#ok', m).onclick = (e) => act(e.target, async () => { const r = await POST('/api/trips/cancel', { line_id: Number(b.dataset.cancel), direction: b.dataset.dir, reason: $('#rs', m).value }); closeModal(); toast(`انلغت — ${r.affected ? `انعوّض ${riders(r.affected)}` : 'ماكو ركاب يتأثرون'}`); screenDriverToday(); });
   })));
 }
 
@@ -1056,14 +1084,14 @@ async function screenDriverTrip(tripId) {
   const drawInfo = () => {
     const r = data.route, t = data.trip;
     $('#rinfo').innerHTML = `
-      <div class="card hl row between"><div><b>أقصر طريق</b><div class="small muted">${r.stops.length} وقفات · <span class="num">${r.total_km}</span> كم · ~<span class="num">${r.total_eta_min}</span> دقيقة</div></div>
+      <div class="card hl row between"><div><b>أقصر طريق</b><div class="small muted">${r.stops.length ? stopsN(r.stops.length) : 'ماكو وقفات'} · <span class="num">${r.total_km}</span> كم · ~<span class="num">${r.total_eta_min}</span> دقيقة</div></div>
         ${r.stops.length || r.end ? `<a class="btn sm dark" target="_blank" rel="noopener" href="${gmapsLink(r.start, r.stops, r.end)}">افتح بالخرائط</a>` : ''}</div>
       ${r.stops.length ? `<div class="card list">${r.stops.map((s) => `<div class="item">
         <span class="seq">${s.seq}</span>
         <div class="grow"><b>${esc(s.name)}</b><div class="small muted">~<span class="num">${s.eta_min}</span> دقيقة · ${s.src === 'live' ? '📍 موقعه المباشر' : 'نقطة الصعود'}</div></div>
         <a class="btn sm ghost" href="tel:${esc(s.phone)}">📞</a>
         <button class="btn sm primary" data-picked="${s.student_id}">صعد</button>
-        <button class="btn sm ghost" data-noshow="${s.student_id}" title="ما موجود">✕</button></div>`).join('')}</div>` : '<div class="card good">جمعت كل الطلاب 👍</div>'}
+        <button class="btn sm ghost" data-noshow="${s.student_id}" title="ما موجود">✕</button></div>`).join('')}</div>` : `<div class="card good">${r.picked.length ? 'جمعت كل الطلاب 👍' : 'ماكو أحد ينتظرك بهذي الرحلة'}</div>`}
       ${r.picked.length ? `<p class="small muted">بالسيارة: ${r.picked.map((p) => esc(p.name)).join('، ')}</p>` : ''}
       <button class="btn dark block" id="done">${t.direction === 'go' ? 'وصلنا الجامعة — انهي الرحلة' : 'وصلت الكل — انهي الرحلة'}</button>
       <p class="small muted">${DEMO ? 'بالتجربة: السيارة تتحرك لحالها على الطريق (من لوحة التجربة تكدر توقفها).' : 'موقعك يتشارك مع الطلاب وأهاليهم طول الرحلة.'}</p>`;
@@ -1106,7 +1134,7 @@ async function screenDriverLines() {
     }).join('') : empty('🛣️', 'ما عندك خطوط')}`);
   $$('[data-go]').forEach((b) => (b.onclick = () => go(b.dataset.go)));
   $$('[data-edit]').forEach((b) => (b.onclick = () => go(`#/d/line-edit/${b.dataset.edit}`)));
-  $$('[data-acc]').forEach((b) => (b.onclick = () => act(b, () => POST(`/api/subscriptions/${b.dataset.acc}/accept`), 'انقبل ✓').then(screenDriverLines)));
+  $$('[data-acc]').forEach((b) => (b.onclick = () => act(b, async () => { const x = await POST(`/api/subscriptions/${b.dataset.acc}/accept`); if (x.payment && !x.payment.ok) toast('انقبل، بس بطاقة الراكب انرفضت — نعيد المحاولة باچر', true); else toast('انقبل ✓'); }).then(screenDriverLines)));
   $$('[data-rej]').forEach((b) => (b.onclick = () => act(b, () => POST(`/api/subscriptions/${b.dataset.rej}/reject`), 'انرفض').then(screenDriverLines)));
   $$('[data-close-line]').forEach((b) => (b.onclick = async () => { if (await confirmBox('تسكير الخط؟', 'كل الاشتراكات راح تنلغي والطلاب يوصلهم إشعار.', 'سكّر', true)) act(b, () => api('DELETE', `/api/lines/${b.dataset.closeLine}`), 'انسكر').then(screenDriverLines); }));
 }
@@ -1130,7 +1158,7 @@ async function screenLineForm(editId, preset = {}) {
       <div class="grid2"><label class="f">وقت الانطلاق<input type="time" name="depart_time" value="${esc(l.depart_time)}" required></label><label class="f">وقت الرجعة<input type="time" name="return_time" value="${esc(l.return_time || '')}"></label></div>
       <div class="f"><span class="small" style="font-weight:500">أيام الدوام</span><div class="chips" style="flex-wrap:wrap">${DAYS.map((d, i) => `<button type="button" class="chip ${days.has(i) ? 'on' : ''}" data-day="${i}">${d}</button>`).join('')}</div></div>
       <div class="grid2"><label class="f">عدد المقاعد<input type="number" name="seats" min="1" max="${me.driver.seats}" value="${l.seats}" required></label>
-        <div class="f"><span class="small" style="font-weight:500">نوع الخط</span><select id="gp"><option value="mixed" ${gp === 'mixed' ? 'selected' : ''}>مختلط</option><option value="female" ${gp === 'female' ? 'selected' : ''}>بنات فقط</option><option value="male" ${gp === 'male' ? 'selected' : ''}>ولد فقط</option></select></div></div>
+        <div class="f"><span class="small" style="font-weight:500">نوع الخط</span><select id="gp"><option value="mixed" ${gp === 'mixed' ? 'selected' : ''}>مختلط</option><option value="female" ${gp === 'female' ? 'selected' : ''}>بنات فقط</option><option value="male" ${gp === 'male' ? 'selected' : ''}>أولاد فقط</option></select></div></div>
       <label class="f">منو يركب<select id="aud">${Object.entries(AUDIENCE).map(([k, v]) => `<option value="${k}" ${(l.audience || 'all') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <div class="divider"></div>
       <h3>الأسعار <span class="small muted">(حط واحد على الأقل)</span></h3>
@@ -1165,7 +1193,7 @@ async function screenDemand() {
   shell('طلبات الطلاب', `
     <p class="muted small">هاي خطوط يطلبها طلاب وماكو أحد مغطيها. افتح خط وراح يوصلهم إشعار مباشرة.</p>
     ${groups.length ? groups.map((g) => `<div class="card stack ${g.count >= 3 ? 'hl' : ''}">
-      <div class="row between"><h3>${esc(g.area)} ← ${esc(g.university)}</h3><span class="tag ${g.count >= 3 ? 'amber' : ''}">${g.count >= 3 ? '🔥 ' : ''}${g.count} طلاب</span></div>
+      <div class="row between"><h3>${esc(g.area)} ← ${esc(g.university)}</h3><span class="tag ${g.count >= 3 ? 'amber' : ''}">${g.count >= 3 ? '🔥 ' : ''}${riders(g.count)}</span></div>
       <div class="meta"><span>الساعة <b class="num">${esc(g.time)}</b></span>${g.gender === 'female' ? '<span class="tag amber">بنات فقط</span>' : ''}${g.audience === 'staff' ? '<span class="tag blue">تدريسيين</span>' : ''}${g.budget ? `<span>ميزانيتهم لحد <b>${fmt(g.budget)}</b></span>` : ''}
         <span>${Object.entries(g.plans).map(([p, c]) => `${PLAN[p]}: ${c}`).join(' · ')}</span></div>
       <button class="btn primary sm" data-open='${esc(JSON.stringify({ area: g.area, university: g.university, depart_time: g.time, gender_policy: g.gender, audience: g.audience === 'staff' ? 'staff' : 'all', price_monthly: g.budget || null }))}'>افتح خط لهم</button>
@@ -1187,7 +1215,7 @@ async function screenEarnings() {
     <p class="small muted">الطلاب يدفعون بالبطاقة للمسار، والمسار يحوّلك حصتك بعد خصم عمولة 5%. إذا فاتتك رحلة، تعويض الطالب ينخصم من حصتك ويروح للخط البديل.</p>
     ${e.unpaid.length ? `<div class="section-title"><h2>بانتظار الدفع 💳</h2></div><div class="card list">${e.unpaid.map((u) => `<div class="item"><div class="grow"><b>${esc(u.name)}</b><div class="small muted">${esc(u.title)} · ${PLAN[u.plan]}</div></div><b>${fmt(u.price)}</b></div>`).join('')}</div><p class="small muted">البطاقة انرفضت، ونعيد المحاولة كل يوم. بعد 3 مرات ينلغي الاشتراك ويفرغ المقعد.</p>` : ''}
     <div class="section-title"><h2>آخر الدفعات</h2></div>
-    <div class="card list">${e.payments.length ? e.payments.map((p) => `<div class="item"><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.title)} · ${PLAN[p.plan]} · <span class="num">${esc(p.created_at.slice(0, 10))}</span></div></div><div style="text-align:left"><b>${fmt(p.amount)}</b><div class="small muted">${p.method === 'cash' ? '💵 كاش' : p.method === 'wallet' ? '🎁 رصيد تعويض' : '💳 بطاقة'} · عمولة ${fmt(p.commission)}</div></div></div>`).join('') : '<p class="muted">ماكو دفعات بعد.</p>'}</div>`);
+    <div class="card list">${e.payments.length ? e.payments.map((p) => `<div class="item"><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.title)} · ${PLAN[p.plan]} · <span class="num">${esc(localTime(p.created_at).slice(0, 10))}</span></div></div><div style="text-align:left"><b>${fmt(p.amount)}</b><div class="small muted">${p.method === 'cash' ? '💵 كاش' : p.method === 'wallet' ? '🎁 رصيد تعويض' : '💳 بطاقة'} · عمولة ${fmt(p.commission)}</div></div></div>`).join('') : '<p class="muted">ماكو دفعات بعد.</p>'}</div>`);
   $$('[data-go]').forEach((b) => (b.onclick = () => go(b.dataset.go)));
 }
 
@@ -1239,7 +1267,7 @@ async function screenAdminDash() {
       <div class="stat"><div class="k">خطوط فعالة</div><div class="v">${s.lines}</div></div>
       <div class="stat"><div class="k">اشتراكات فعالة</div><div class="v">${s.subscriptions} <span class="small muted">(🔁 ${s.autopay_subs} تلقائي)</span></div></div>
     </div>
-    ${s.drivers_pending ? `<div class="card warn row between"><b>${s.drivers_pending} سايق بانتظار التوثيق</b><button class="btn sm dark" data-go="#/a/drivers">راجع</button></div>` : ''}
+    ${s.drivers_pending ? `<div class="card warn row between"><b>${plural(s.drivers_pending, 'سايق واحد', 'سايقين', 'سواق', 'سايق')} بانتظار التوثيق</b><button class="btn sm dark" data-go="#/a/drivers">راجع</button></div>` : ''}
     ${s.open_reports || s.open_missed ? `<div class="card bad row between"><b>${s.open_reports} بلاغ · ${s.open_missed} "ما اجه" للمراجعة</b><button class="btn sm dark" data-go="#/a/reports">راجع</button></div>` : ''}
     <button class="btn block" data-go="#/a/users">👥 المستخدمين والإيقاف</button>
     <div class="section-title"><h2>أكثر خطوط مطلوبة (${s.open_requests} طلب)</h2></div>
@@ -1302,7 +1330,7 @@ async function screenAdminReports() {
     <details class="card tight"><summary class="small muted">السجل (${missed.length})</summary><div class="list">${missed.map((m) => `<div class="item small"><div class="grow">${esc(m.student)} · ${esc(m.title)} · <span class="num">${m.date}</span></div><span class="tag ${m.status === 'approved' ? 'green' : m.status === 'rejected' ? 'red' : 'amber'}">${m.status === 'approved' ? `عُوّض ${fmt(m.credit)}` : m.status === 'rejected' ? 'مرفوض' : 'مفتوح'}</span></div>`).join('')}</div></details>
     <div class="section-title"><h2>البلاغات</h2></div>
     ${reports.map((r) => `<div class="card stack ${r.status === 'open' ? (r.kind === 'sos' ? 'bad' : 'hl') : ''}">
-      <div class="row between"><b>${KIND[r.kind] || r.kind}</b><span class="small muted num">${esc(r.created_at)}</span></div>
+      <div class="row between"><b>${KIND[r.kind] || r.kind}</b><span class="small muted num">${esc(localTime(r.created_at))}</span></div>
       <p class="small">${esc(r.body)}</p><div class="small muted">من: ${esc(r.reporter)} · <span class="num">${esc(r.reporter_phone)}</span></div>
       <div class="row" style="gap:6px">${r.lat ? `<a class="btn sm" target="_blank" rel="noopener" href="https://maps.google.com/?q=${r.lat},${r.lng}">الموقع</a>` : ''}${r.status === 'open' ? `<button class="btn sm dark" data-res="${r.id}">تم الحل</button>` : '<span class="tag green">محلول</span>'}</div>
     </div>`).join('') || '<p class="muted small">ماكو بلاغات.</p>'}`);
@@ -1440,11 +1468,33 @@ const ROUTES = [
   [/^#\/account$/, () => screenAccount(), 'any'],
 ];
 
+function offline() {
+  app.innerHTML = `<main class="page">${empty('📡', 'ما گدرنا نوصل للمسار — تأكد من الإنترنت', '<button class="btn primary" id="retry" style="margin-top:12px">حاول مرة ثانية</button>')}</main>`;
+  $('#retry').onclick = render;
+}
+// زر الرجوع مال الأندرويد: يسكّر النافذة، أو يرجع صفحة، أو يرجع للرئيسية. يرجع false إذا لازم يطلع من التطبيق
+window.__almasarBack = () => {
+  const dp = $('#dp'); if (dp && !dp.hidden) { dp.click(); return true; }
+  const m = $('#modal'); if (m && !m.hidden) { closeModal(); return true; }
+  const h = curHash(), home = S.user ? homeOf(S.user.role) : '#/login';
+  if (!h || h === home) return false;
+  if (S.user && TABS[S.user.role].some(([r]) => r === h)) go(home); else if (!S.user) go('#/login'); else back();
+  return true;
+};
 async function render() {
+  S.nav++;
   stopAll();
   const h = curHash();
-  if (!S.meta) { try { S.meta = await GET('/api/meta'); } catch (e) { app.innerHTML = empty('📡', 'ما گدرنا نوصل للسيرفر — تأكد إنه شغال'); return; } }
-  if (S.token && !S.user) { try { S.user = await GET('/api/me'); } catch (e) { S.token = null; store.del('almasar_token'); } }
+  // إذا صار يوم جديد والتطبيق مفتوح، نجدد التاريخ
+  if (!DEMO && S.meta && Date.now() - S.metaAt > 60000 && new Date(Date.now() + 180 * 60000).toISOString().slice(0, 10) !== S.meta.today) S.meta = null;
+  if (!S.meta) { try { S.meta = await GET('/api/meta'); S.metaAt = Date.now(); } catch (e) { return offline(); } }
+  if (S.token && !S.user) {
+    try { S.user = await GET('/api/me'); }
+    catch (e) {
+      if (e.status !== 403) { if (S.token) offline(); return; } // انقطاع مؤقت: الحساب يبقى مسجل
+      S.token = null; store.del('almasar_token'); toast(e.message, true);
+    }
+  }
   if (!S.user && !/^#\/(login|register)$/.test(h)) return go('#/login');
   if (S.user && (/^#\/(login|register)$/.test(h) || !h || h === '#/')) return go(homeOf(S.user.role));
   for (const [re, fn, role] of ROUTES) {
@@ -1459,6 +1509,8 @@ async function render() {
 }
 
 if (!DEMO) window.addEventListener('hashchange', render);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+window.addEventListener('online', () => { if (!S.meta || (S.token && !S.user)) render(); });
 setInterval(refreshUnread, DEMO ? 4000 : 20000);
 if (DEMO) { window.__almasarApp = { S, go, render, setSession, logout: () => logout(true), refreshUnread }; }
 render();

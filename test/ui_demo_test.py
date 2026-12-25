@@ -70,7 +70,7 @@ def run():
         acc('07744444444'); wait_text('أولادي'); shot('40_parent')
         page.click('[data-track]'); page.wait_for_timeout(4000); shot('41_parent_track')
         # ننتظر السيارة توصل
-        acc('07801111111'); wait_text('صباح الخير'); shot('50_driver_today')
+        acc('07801111111'); wait_text('هلا أبو محمد'); shot('50_driver_today')
         ok = False
         for i in range(40):
             page.wait_for_timeout(2500)
@@ -82,7 +82,7 @@ def run():
         if 'وصل' not in txt: errors.append('parent has no arrival notification')
 
         # السايق: إلغاء الرجعة + الطلب
-        acc('07801111111'); wait_text('صباح الخير')
+        acc('07801111111'); wait_text('هلا أبو محمد')
         page.locator('[data-cancel][data-dir=return]').first.click(); page.click('#ok'); page.wait_for_timeout(900); shot('51_driver_cancel_return')
         page.click('[data-go="#/d/demand"]'); wait_text('طلبات الطلاب'); shot('52_demand')
         page.locator('[data-open]').first.click(); page.wait_for_selector('#lf'); page.wait_for_timeout(500)

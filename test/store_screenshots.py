@@ -36,7 +36,7 @@ def run(device, vw, vh, scale):
         pg.click('[data-go="#/s/home"]'); pg.wait_for_selector('[data-track]'); pg.click('[data-track]')
         pg.wait_for_selector('#alertbar.show', timeout=30000); pg.wait_for_timeout(1500); shot('live-tracking')
         acc('07744444444'); pg.wait_for_selector('text=أولادي'); shot('parent')
-        acc('07801111111'); pg.wait_for_selector('text=صباح الخير')
+        acc('07801111111'); pg.wait_for_selector('text=هلا أبو محمد')
         tr = pg.locator('[data-trip]')
         if tr.count(): tr.first.click(); pg.wait_for_selector('text=أقصر طريق'); shot('driver-route')
         acc('07755500000'); pg.wait_for_selector('text=خطوط مقترحة'); shot('staff')
