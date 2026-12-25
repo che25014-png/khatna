@@ -31,6 +31,36 @@ function checkPassword(pw, stored) {
   return crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(h2, 'hex'));
 }
 
+// الجلسات: بقاعدة البيانات نخزن بصمة التوكن (sha256) مو التوكن نفسه،
+// حتى لو أحد سرق ملف القاعدة ما يكدر يدخل بحسابات الناس
+const sessionKey = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+function issueSession(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.run('INSERT INTO sessions (token,user_id) VALUES (?,?)', [sessionKey(token), userId]);
+  return token;
+}
+
+// قفل الحساب بعد محاولات دخول غلط كثيرة (ضد تخمين الرمز حتى لو المهاجم يبدل IP)
+const LOGIN_MAX_FAILS = 10, LOGIN_WINDOW_MS = 15 * 60000;
+const loginFails = new Map();
+function loginLocked(phone) {
+  if (process.env.DISABLE_RATE_LIMIT === '1') return false;
+  const f = loginFails.get(phone);
+  return !!(f && f.until > Date.now());
+}
+function loginFailed(phone) {
+  const now = Date.now();
+  const f = loginFails.get(phone) || { n: 0, first: now, until: 0 };
+  if (now - f.first > LOGIN_WINDOW_MS) { f.n = 0; f.first = now; }
+  f.n++;
+  if (f.n >= LOGIN_MAX_FAILS) f.until = now + LOGIN_WINDOW_MS;
+  loginFails.set(phone, f);
+}
+
+// إحداثيات صحيحة بس (غيرها يصير null)
+const latOf = (v) => { const n = num(v); return isNum(n) && Math.abs(n) <= 90 ? n : null; };
+const lngOf = (v) => { const n = num(v); return isNum(n) && Math.abs(n) <= 180 ? n : null; };
+
 // الوقت المحلي (بغداد). بالاختبارات نكدر نثبت الوقت بهيدر x-test-now
 function localNow(req) {
   let ms = Date.now();
@@ -80,6 +110,13 @@ function saveImage(dataUrl, name) {
   const buf = Buffer.from(m[2], 'base64');
   if (buf.length > 3 * 1024 * 1024) fail(400, 'حجم الصورة كبير (الحد 3 ميگا)');
   const ext = m[1] === 'jpg' ? 'jpeg' : m[1];
+  // نتأكد إنها صورة فعلاً من أول بايتات الملف (مو بس من الاسم)
+  const magic = {
+    png: buf.length > 8 && buf[0] === 0x89 && buf.toString('latin1', 1, 4) === 'PNG',
+    jpeg: buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff,
+    webp: buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP',
+  };
+  if (!magic[ext]) fail(400, 'الصورة غير صالحة');
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const file = `${name}.${ext}`;
   // نمسح أي نسخة قديمة بامتداد ثاني
@@ -496,13 +533,41 @@ function rateLimit(key, max, windowMs) {
     next();
   };
 }
+// تنظيف دوري حتى الذاكرة ما تتعبى
+{
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const [k, b] of buckets) if (now > b.reset) buckets.delete(k);
+    for (const [k, f] of loginFails) if (now - f.first > LOGIN_WINDOW_MS && f.until < now) loginFails.delete(k);
+  }, 10 * 60000);
+  if (sweep.unref) sweep.unref();
+}
+
+// سياسة أمان المحتوى (CSP): المتصفح ما يشغل أي سكربت غير ملفاتنا (ضد XSS)
+const CSP = process.env.CSP || [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "connect-src 'self' https://router.project-osrm.org",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+// المسارات اللي تحتاج صور كبيرة (وثائق السايق) — الباقي حده صغير ضد إغراق السيرفر
+const BIG_BODY_PATHS = new Set(['/api/auth/register', '/api/driver/docs']);
 
 // ───────────────────────── التطبيق ─────────────────────────
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', Number(process.env.TRUST_PROXY || 1)); // ورا nginx/Cloudflare
-  app.use(express.json({ limit: '12mb', verify: (req, res, buf) => { if (req.originalUrl === '/api/payments/webhook') req.rawBody = buf.toString('utf8'); } }));
+  const keepRaw = (req, res, buf) => { if (req.originalUrl === '/api/payments/webhook') req.rawBody = buf.toString('utf8'); };
+  const bigJson = express.json({ limit: '12mb' });
+  const smallJson = express.json({ limit: '256kb', verify: keepRaw });
+  app.use((req, res, next) => (BIG_BODY_PATHS.has(req.path) ? bigJson : smallJson)(req, res, next));
   // CORS لتطبيق الموبايل (المحتوى داخل التطبيق والـ API على السيرفر)
   const corsOrigins = (process.env.CORS_ORIGINS || 'capacitor://localhost,https://localhost,http://localhost,ionic://localhost').split(',').map((x) => x.trim()).filter(Boolean);
   app.use('/api', (req, res, next) => {
@@ -522,7 +587,10 @@ function createApp() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
-    if (req.headers && req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    if (req.path && req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+    if (req.headers && req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
   });
   app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
@@ -536,9 +604,10 @@ function createApp() {
     // الصور تنفتح بـ <img> فنقبل التوكن بالرابط لهذا المسار بس
     if (!token && req.method === 'GET' && (req.originalUrl.startsWith('/api/files/') || req.originalUrl.startsWith('/api/stream')) && req.query.t) token = String(req.query.t);
     if (!token) return next(new HttpError(401, 'سجّل دخول أولاً'));
-    const s = db.get("SELECT user_id, julianday('now') - julianday(created_at) AS age FROM sessions WHERE token=?", [token]);
+    const key = sessionKey(token);
+    const s = db.get("SELECT user_id, julianday('now') - julianday(created_at) AS age FROM sessions WHERE token=?", [key]);
     if (!s) return next(new HttpError(401, 'انتهت الجلسة، سجّل دخول مرة ثانية'));
-    if (s.age > Number(process.env.SESSION_DAYS || 90)) { db.run('DELETE FROM sessions WHERE token=?', [token]); return next(new HttpError(401, 'انتهت الجلسة، سجّل دخول مرة ثانية')); }
+    if (s.age > Number(process.env.SESSION_DAYS || 90)) { db.run('DELETE FROM sessions WHERE token=?', [key]); return next(new HttpError(401, 'انتهت الجلسة، سجّل دخول مرة ثانية')); }
     const u = db.get('SELECT * FROM users WHERE id=?', [s.user_id]);
     if (!u) return next(new HttpError(401, 'الحساب غير موجود'));
     if (u.blocked) return next(new HttpError(403, 'حسابك موقوف — راجع إدارة المسار'));
@@ -599,7 +668,7 @@ function createApp() {
       const { id } = db.run(
         'INSERT INTO users (role,name,phone,pass_hash,gender,university,area,home_lat,home_lng,link_code,rider_type) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
         [role, name, phone, hashPassword(b.password), gender, cleanStr(b.university, 80) || null, cleanStr(b.area, 80) || null,
-          num(b.home_lat), num(b.home_lng), role === 'student' ? randCode() : null, role === 'student' && b.rider_type === 'staff' ? 'staff' : 'student']
+          latOf(b.home_lat), lngOf(b.home_lng), role === 'student' ? randCode() : null, role === 'student' && b.rider_type === 'staff' ? 'staff' : 'student']
       );
       if (role === 'driver') {
         const d = b.driver;
@@ -608,8 +677,7 @@ function createApp() {
           [id, cleanStr(d.car_model, 60), cleanStr(d.car_color, 30), cleanStr(d.plate, 30), Number(d.seats), idp, face, car]);
         notifyAdmins('سايق جديد بانتظار التوثيق', `${name} — ${phone}`, 'verify');
       }
-      const token = crypto.randomBytes(24).toString('hex');
-      db.run('INSERT INTO sessions (token,user_id) VALUES (?,?)', [token, id]);
+      const token = issueSession(id);
       return { id, token };
     });
     const u = db.get('SELECT * FROM users WHERE id=?', [result.id]);
@@ -618,11 +686,12 @@ function createApp() {
 
   app.post('/api/auth/login', rateLimit('login', 30, 5 * 60000), wrap((req, res) => {
     const phone = normPhone(req.body?.phone);
+    if (loginLocked(phone)) fail(429, 'محاولات دخول غلط كثيرة — انتظر 15 دقيقة أو غيّر الرمز من "نسيت الرمز"');
     const u = db.get('SELECT * FROM users WHERE phone=?', [phone]);
-    if (!u || !checkPassword(req.body?.password || '', u.pass_hash)) fail(401, 'الرقم أو الرمز غلط');
+    if (!u || !checkPassword(req.body?.password || '', u.pass_hash)) { loginFailed(phone); fail(401, 'الرقم أو الرمز غلط'); }
+    loginFails.delete(phone);
     if (u.blocked) fail(403, 'حسابك موقوف — راجع إدارة المسار');
-    const token = crypto.randomBytes(24).toString('hex');
-    db.run('INSERT INTO sessions (token,user_id) VALUES (?,?)', [token, u.id]);
+    const token = issueSession(u.id);
     res.json({ token, user: meView(u) });
   }));
 
@@ -647,8 +716,7 @@ function createApp() {
     const u = db.get('SELECT * FROM users WHERE phone=?', [phone]);
     if (!u) fail(404, 'ماكو حساب بهذا الرقم');
     if (u.blocked) fail(403, 'حسابك موقوف — راجع إدارة المسار');
-    const token = crypto.randomBytes(24).toString('hex');
-    db.run('INSERT INTO sessions (token,user_id) VALUES (?,?)', [token, u.id]);
+    const token = issueSession(u.id);
     res.json({ token, user: meView(u) });
   }));
   app.post('/api/auth/reset', rateLimit('otpv', 30, 10 * 60000), wrap((req, res) => {
@@ -659,8 +727,7 @@ function createApp() {
     try { otp.verify(db, phone, req.body?.code, 'reset'); } catch (e) { otpErr(e); }
     db.run('UPDATE users SET pass_hash=? WHERE id=?', [hashPassword(req.body.new_password), u.id]);
     db.run('DELETE FROM sessions WHERE user_id=?', [u.id]);
-    const token = crypto.randomBytes(24).toString('hex');
-    db.run('INSERT INTO sessions (token,user_id) VALUES (?,?)', [token, u.id]);
+    const token = issueSession(u.id);
     res.json({ token, user: meView(u) });
   }));
 
@@ -684,7 +751,7 @@ function createApp() {
   }));
   app.delete('/api/devices/:token', auth(), wrap((req, res) => { db.run('DELETE FROM devices WHERE token=? AND user_id=?', [req.params.token, req.user.id]); res.json({ ok: true }); }));
 
-  app.post('/api/auth/logout', auth(), wrap((req, res) => { db.run('DELETE FROM sessions WHERE token=?', [req.token]); res.json({ ok: true }); }));
+  app.post('/api/auth/logout', auth(), wrap((req, res) => { db.run('DELETE FROM sessions WHERE token=?', [sessionKey(req.token)]); res.json({ ok: true }); }));
 
   app.get('/api/me', auth(), wrap((req, res) => res.json(meView(req.user))));
 
@@ -697,8 +764,8 @@ function createApp() {
       name,
       b.university !== undefined ? (cleanStr(b.university, 80) || null) : u.university,
       b.area !== undefined ? (cleanStr(b.area, 80) || null) : u.area,
-      b.home_lat !== undefined ? num(b.home_lat) : u.home_lat,
-      b.home_lng !== undefined ? num(b.home_lng) : u.home_lng,
+      b.home_lat !== undefined ? latOf(b.home_lat) : u.home_lat,
+      b.home_lng !== undefined ? lngOf(b.home_lng) : u.home_lng,
       u.id,
     ]);
     if (b.new_password) {
@@ -909,7 +976,7 @@ function createApp() {
     if (b.plan === 'daily' && !lineRunsOn(line, start)) fail(400, 'الخط ما يشتغل بهذا اليوم');
     const overlap = db.get("SELECT id FROM subscriptions WHERE line_id=? AND student_id=? AND status IN ('active','pending','waitlist') AND start_date<=? AND end_date>=?", [line.id, req.user.id, end, start]);
     if (overlap) fail(409, 'عندك اشتراك بهذا الخط بنفس الفترة');
-    const pickupLat = num(b.pickup_lat) ?? req.user.home_lat, pickupLng = num(b.pickup_lng) ?? req.user.home_lng;
+    const pickupLat = latOf(b.pickup_lat) ?? req.user.home_lat, pickupLng = lngOf(b.pickup_lng) ?? req.user.home_lng;
     const full = maxSeatsTaken(line.id, start, end) >= line.seats;
     if (alternate && full) fail(409, 'الخط البديل امتلأ — جرب خط ثاني');
     let status = full ? 'waitlist' : (alternate ? 'active' : 'pending');
@@ -1661,7 +1728,8 @@ function createApp() {
   // أي مسار ثاني يرجع الواجهة
   app.get('*', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
   app.runBilling = runBilling;
+  app.issueSession = issueSession; // لنسخة التجربة
   return app;
 }
 
-module.exports = { createApp, hashPassword };
+module.exports = { createApp, hashPassword, checkPassword };
