@@ -288,7 +288,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci && npm run build:pwa
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist/pwa
 
